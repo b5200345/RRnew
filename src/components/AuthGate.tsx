@@ -1,15 +1,78 @@
-import { useState } from 'react';
-import { ArrowRight } from 'lucide-react';
-import { signInWithGoogle } from '../firebase';
+import { useEffect, useMemo, useState } from 'react';
+import { collection, onSnapshot, query, where } from 'firebase/firestore';
+import { ArrowRight, Moon, Sun } from 'lucide-react';
+import { db, signInWithGoogle } from '../firebase';
+import type { RRSession } from '../types';
 import {
   formatDateSlash,
   formatWeekdayShortZh,
   PRESET_ANNUAL_RR_SESSIONS,
 } from '../types';
+import { getSessionPeriod } from '../utils/sessionTheme';
+
+interface PreviewSessionRow {
+  id: string;
+  sessionDate: string;
+  startTime: string;
+  endTime: string;
+  capacity: number;
+  bookedCount: number;
+  status: 'open' | 'full' | 'closed';
+}
 
 export function AuthGate() {
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [liveSessions, setLiveSessions] = useState<RRSession[] | null>(null);
+  const [liveSynced, setLiveSynced] = useState(false);
+
+  useEffect(() => {
+    const q = query(collection(db, 'rr_sessions'), where('isPublished', '==', true));
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        const list = snap.docs
+          .map((d) => d.data() as RRSession)
+          .sort((a, b) =>
+            `${a.sessionDate}_${a.startTime}`.localeCompare(`${b.sessionDate}_${b.startTime}`)
+          );
+        setLiveSessions(list);
+        setLiveSynced(true);
+      },
+      () => {
+        // Fallback cleanly to preset schedule if offline or temporarily unreachable
+        setLiveSessions([]);
+        setLiveSynced(false);
+      }
+    );
+    return () => unsub();
+  }, []);
+
+  const displayRows: PreviewSessionRow[] = useMemo(() => {
+    if (liveSessions && liveSessions.length > 0) {
+      return liveSessions.map((s) => ({
+        id: s.id,
+        sessionDate: s.sessionDate,
+        startTime: s.startTime,
+        endTime: s.endTime,
+        capacity: s.capacity,
+        bookedCount: s.bookedCount,
+        status: s.status,
+      }));
+    }
+    if (liveSessions === null) {
+      return [];
+    }
+    return PRESET_ANNUAL_RR_SESSIONS.map((s) => ({
+      id: s.id,
+      sessionDate: s.sessionDate,
+      startTime: s.startTime,
+      endTime: s.endTime,
+      capacity: s.capacity,
+      bookedCount: 0,
+      status: 'open',
+    }));
+  }, [liveSessions]);
 
   const handleLogin = async () => {
     setLoading(true);
@@ -53,7 +116,7 @@ export function AuthGate() {
                 年度 RR 更新場次報名
               </h1>
               <p className="text-sm text-slate-600 leading-relaxed">
-                登入後即可查看各時段即時剩餘人數並點選報名，避免各群組名額不同步；工作人員登入後可一次查詢所有報名姓名並匯出名單。
+                右側為各場次即時剩餘名額，登入後即可點選 +1 報名、取消或改期，避免各群組名額不同步；工作人員登入後可查看完整報名姓名並匯出名單。
               </p>
             </div>
 
@@ -77,28 +140,92 @@ export function AuthGate() {
           </div>
 
           <div className="lg:col-span-6 bg-white border border-slate-200 rounded-2xl overflow-hidden flex flex-col">
-            <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between">
-              <span className="text-sm font-semibold text-slate-900">年度 RR 更新時段</span>
-              <span className="text-xs text-slate-500">登入查看即時剩餘</span>
+            <div className="px-5 py-3.5 bg-slate-50/80 border-b border-slate-200 flex items-center justify-between gap-2">
+              <span className="text-sm font-bold text-slate-900">年度 RR 更新時段</span>
+              <span className="text-xs font-medium text-emerald-700">
+                {liveSessions === null
+                  ? '同步名額中…'
+                  : liveSynced
+                    ? '即時剩餘名額'
+                    : '登入查看即時剩餘'}
+              </span>
             </div>
-            <div className="divide-y divide-slate-100">
-              {PRESET_ANNUAL_RR_SESSIONS.map((s) => (
-                <div
-                  key={s.id}
-                  className="px-5 py-3 flex items-center justify-between gap-3 text-sm"
-                >
-                  <span className="font-mono tabular-nums font-medium text-slate-900">
-                    {formatDateSlash(s.sessionDate)}({formatWeekdayShortZh(s.sessionDate)})
-                  </span>
-                  <span className="font-mono tabular-nums text-xs text-slate-500">
-                    {s.startTime}-{s.endTime}
-                  </span>
-                  <span className="font-mono tabular-nums text-xs font-semibold text-emerald-700">
-                    剩{s.capacity}
-                  </span>
-                </div>
-              ))}
-            </div>
+
+            {liveSessions === null ? (
+              <div className="divide-y divide-slate-100">
+                {[1, 2, 3, 4, 5, 6, 7].map((n) => (
+                  <div
+                    key={n}
+                    className="px-5 py-3.5 flex items-center justify-between gap-3"
+                  >
+                    <div className="h-4 w-32 bg-slate-100 rounded animate-pulse" />
+                    <div className="h-3.5 w-24 bg-slate-100 rounded animate-pulse" />
+                    <div className="h-4 w-10 bg-slate-100 rounded animate-pulse" />
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="divide-y divide-slate-100">
+                {displayRows.map((s) => {
+                  const remaining = Math.max(0, s.capacity - s.bookedCount);
+                  const isClosed = s.status === 'closed';
+                  const isFull = remaining === 0 || s.status === 'full';
+                  const isEvening = getSessionPeriod(s.startTime) === 'evening';
+
+                  const statusText = isClosed
+                    ? '已截止'
+                    : isFull
+                      ? '已額滿'
+                      : `剩 ${remaining}`;
+
+                  const statusClass = isClosed
+                    ? 'text-slate-500'
+                    : isFull
+                      ? 'text-rose-700'
+                      : remaining <= 2
+                        ? 'text-amber-700'
+                        : 'text-emerald-700';
+
+                  return (
+                    <div
+                      key={s.id}
+                      className={`px-5 py-3 flex items-center justify-between gap-3 text-sm ${
+                        isClosed || isFull ? 'bg-slate-50/60' : ''
+                      }`}
+                    >
+                      <span
+                        className={`font-mono tabular-nums font-bold ${
+                          isClosed || isFull ? 'text-slate-500' : 'text-slate-950'
+                        }`}
+                      >
+                        {formatDateSlash(s.sessionDate)}({formatWeekdayShortZh(s.sessionDate)})
+                      </span>
+                      <span
+                        className={`inline-flex items-center gap-1 font-mono tabular-nums text-xs font-semibold ${
+                          isClosed || isFull
+                            ? 'text-slate-400'
+                            : isEvening
+                              ? 'text-indigo-800'
+                              : 'text-amber-800'
+                        }`}
+                      >
+                        {isEvening ? (
+                          <Moon className="w-3.5 h-3.5 shrink-0 opacity-80" />
+                        ) : (
+                          <Sun className="w-3.5 h-3.5 shrink-0 opacity-80" />
+                        )}
+                        {s.startTime}-{s.endTime}
+                      </span>
+                      <span
+                        className={`font-mono tabular-nums text-xs font-extrabold min-w-[44px] text-right ${statusClass}`}
+                      >
+                        {statusText}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
         </div>
       </main>

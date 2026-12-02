@@ -345,22 +345,24 @@ service cloud.firestore {
     }
 
     // =========================================================
-    // Collection 3: /rr_sessions/{sessionId}
+    // Collection 3: /rr_sessions/{sessionId} (Non-PII Public Schedule)
     // =========================================================
     match /rr_sessions/{sessionId} {
-      allow get: if isSignedIn()
-        && isValidId(sessionId)
+      // Published schedule docs contain no PII so pre-login visitors can view live remaining spots
+      allow get: if isValidId(sessionId)
         && (
           (resource != null && existing().isPublished == true)
-          || isAdmin()
+          || (isSignedIn() && isAdmin())
         );
 
       // Pillar 8: Zero get()/exists() in allow list; validates resource.data directly
-      allow list: if isSignedIn()
-        && (
-          resource.data.isPublished == true
-          || isBootstrappedAdmin()
-          || isStaffOnDoc(resource.data)
+      allow list: if resource.data.isPublished == true
+        || (
+          isSignedIn()
+          && (
+            isBootstrappedAdmin()
+            || isStaffOnDoc(resource.data)
+          )
         );
 
       allow create: if isVerifiedUser()
