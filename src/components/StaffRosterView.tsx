@@ -7,8 +7,10 @@ import {
   Download,
   Edit3,
   FileSpreadsheet,
+  Moon,
   Plus,
   Search,
+  Sun,
   Trash2,
   UserPlus,
   X,
@@ -29,6 +31,7 @@ import {
   adminDeleteRegistration,
   adminUpdateRegistrationDetails,
 } from '../services/firestoreService';
+import { getSessionCardTheme, getSessionPeriod } from '../utils/sessionTheme';
 
 interface StaffRosterViewProps {
   adminUid: string;
@@ -38,6 +41,8 @@ interface StaffRosterViewProps {
   onNotify: (message: string, type?: 'success' | 'error') => void;
 }
 
+type PeriodFilter = 'all' | 'afternoon' | 'evening';
+
 export function StaffRosterView({
   adminUid,
   sessions,
@@ -46,6 +51,7 @@ export function StaffRosterView({
   onNotify,
 }: StaffRosterViewProps) {
   const [searchQuery, setSearchQuery] = useState('');
+  const [periodFilter, setPeriodFilter] = useState<PeriodFilter>('all');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [busyDeleteId, setBusyDeleteId] = useState<string | null>(null);
 
@@ -67,6 +73,21 @@ export function StaffRosterView({
       `${a.sessionDate}_${a.startTime}`.localeCompare(`${b.sessionDate}_${b.startTime}`)
     );
   }, [sessions]);
+
+  const periodCounts = useMemo(() => {
+    let afternoon = 0;
+    let evening = 0;
+    for (const s of sortedSessions) {
+      if (getSessionPeriod(s.startTime) === 'evening') evening += 1;
+      else afternoon += 1;
+    }
+    return { all: sortedSessions.length, afternoon, evening };
+  }, [sortedSessions]);
+
+  const visibleSessions = useMemo(() => {
+    if (periodFilter === 'all') return sortedSessions;
+    return sortedSessions.filter((s) => getSessionPeriod(s.startTime) === periodFilter);
+  }, [sortedSessions, periodFilter]);
 
   const sessionsMap = useMemo(() => {
     const map = new Map<string, RRSession>();
@@ -239,30 +260,30 @@ export function StaffRosterView({
 
   return (
     <div className="space-y-4">
-      {/* Compact Stats Bar */}
-      <div className="bg-white border border-slate-200 rounded-2xl grid grid-cols-3 divide-x divide-slate-200 text-center">
-        <div className="py-3.5 px-2">
-          <div className="text-[11px] text-slate-500">場次總數</div>
-          <div className="text-lg font-bold font-mono tabular-nums text-slate-900 mt-0.5">
+      {/* Color-Coded Compact Stats Bar */}
+      <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden grid grid-cols-3 divide-x divide-slate-200 text-center">
+        <div className="py-3.5 px-2 bg-slate-50/70">
+          <div className="text-[11px] font-medium text-slate-600">場次總數</div>
+          <div className="text-lg font-extrabold font-mono tabular-nums text-slate-900 mt-0.5">
             {totals.sessionsCount}
           </div>
         </div>
-        <div className="py-3.5 px-2">
-          <div className="text-[11px] text-slate-500">已報名人數</div>
-          <div className="text-lg font-bold font-mono tabular-nums text-sky-700 mt-0.5">
+        <div className="py-3.5 px-2 bg-indigo-50/65">
+          <div className="text-[11px] font-medium text-indigo-700">已報名人數</div>
+          <div className="text-lg font-extrabold font-mono tabular-nums text-indigo-900 mt-0.5">
             {totals.total}
           </div>
         </div>
-        <div className="py-3.5 px-2">
-          <div className="text-[11px] text-slate-500">總剩餘名額</div>
-          <div className="text-lg font-bold font-mono tabular-nums text-emerald-700 mt-0.5">
+        <div className="py-3.5 px-2 bg-emerald-50/65">
+          <div className="text-[11px] font-medium text-emerald-700">總剩餘名額</div>
+          <div className="text-lg font-extrabold font-mono tabular-nums text-emerald-800 mt-0.5">
             {totals.remaining}
           </div>
         </div>
       </div>
 
       {/* Search, Manual Add & Instant Export Controls */}
-      <div className="bg-white border border-slate-200 rounded-2xl p-4 space-y-3">
+      <div className="bg-white border border-indigo-200/70 rounded-2xl p-4 space-y-3">
         <div className="flex items-center gap-2">
           <div className="relative flex-1 min-w-0">
             <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -271,7 +292,7 @@ export function StaffRosterView({
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="查詢報名人員姓名或日期…"
-              className="w-full min-h-[44px] pl-10 pr-3.5 text-sm bg-slate-50 border border-slate-200 rounded-xl text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-sky-600"
+              className="w-full min-h-[44px] pl-10 pr-3.5 text-sm bg-slate-50 border border-slate-200 rounded-xl text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-600"
             />
           </div>
 
@@ -279,7 +300,7 @@ export function StaffRosterView({
             type="button"
             onClick={() => openManual()}
             disabled={sortedSessions.length === 0}
-            className="min-h-[44px] px-4 text-xs font-semibold text-white bg-sky-700 hover:bg-sky-800 disabled:opacity-50 rounded-xl flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+            className="min-h-[44px] px-4 text-xs font-semibold text-white bg-indigo-700 hover:bg-indigo-800 disabled:opacity-50 rounded-xl flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
           >
             <UserPlus className="w-4 h-4 shrink-0" />
             手動加入人員
@@ -290,31 +311,99 @@ export function StaffRosterView({
           <button
             type="button"
             onClick={handleExportDetailed}
-            className="min-h-[44px] px-3 text-xs font-semibold text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-xl flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer"
+            className="min-h-[44px] px-3 text-xs font-semibold text-slate-700 bg-slate-50 border border-slate-200 hover:bg-slate-100 rounded-xl flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer"
           >
-            <Download className="w-3.5 h-3.5 shrink-0" />
+            <Download className="w-3.5 h-3.5 shrink-0 text-indigo-700" />
             匯出 CSV
           </button>
           <button
             type="button"
             onClick={handleExportSummary}
-            className="min-h-[44px] px-3 text-xs font-semibold text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-xl flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer"
+            className="min-h-[44px] px-3 text-xs font-semibold text-slate-700 bg-slate-50 border border-slate-200 hover:bg-slate-100 rounded-xl flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer"
           >
-            <FileSpreadsheet className="w-3.5 h-3.5 shrink-0" />
+            <FileSpreadsheet className="w-3.5 h-3.5 shrink-0 text-emerald-700" />
             匯出總表
           </button>
           <button
             type="button"
             onClick={handleCopyText}
-            className="min-h-[44px] px-3 text-xs font-semibold text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-xl flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer"
+            className="min-h-[44px] px-3 text-xs font-semibold text-slate-700 bg-slate-50 border border-slate-200 hover:bg-slate-100 rounded-xl flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer"
           >
-            <Copy className="w-3.5 h-3.5 shrink-0" />
+            <Copy className="w-3.5 h-3.5 shrink-0 text-sky-700" />
             複製文字
           </button>
         </div>
       </div>
 
-      {/* Unified Date-by-Date Roster Cards */}
+      {/* Period Filter & Legend */}
+      {!loading && sortedSessions.length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <div
+            className="inline-flex items-center gap-1 p-1 bg-white border border-slate-200 rounded-xl"
+            role="tablist"
+            aria-label="篩選場次時段"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={periodFilter === 'all'}
+              onClick={() => setPeriodFilter('all')}
+              className={`min-h-[38px] px-3 text-xs font-semibold rounded-lg whitespace-nowrap transition-colors cursor-pointer ${
+                periodFilter === 'all'
+                  ? 'bg-slate-900 text-white'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              全部 ({periodCounts.all})
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={periodFilter === 'afternoon'}
+              onClick={() => setPeriodFilter('afternoon')}
+              className={`min-h-[38px] px-3 text-xs font-semibold rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer ${
+                periodFilter === 'afternoon'
+                  ? 'bg-amber-600 text-white'
+                  : 'text-amber-800 hover:bg-amber-50'
+              }`}
+            >
+              <Sun className="w-3.5 h-3.5 shrink-0" />
+              下午場 ({periodCounts.afternoon})
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={periodFilter === 'evening'}
+              onClick={() => setPeriodFilter('evening')}
+              className={`min-h-[38px] px-3 text-xs font-semibold rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer ${
+                periodFilter === 'evening'
+                  ? 'bg-indigo-700 text-white'
+                  : 'text-indigo-800 hover:bg-indigo-50'
+              }`}
+            >
+              <Moon className="w-3.5 h-3.5 shrink-0" />
+              晚間場 ({periodCounts.evening})
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-500">
+            <span className="inline-flex items-center gap-1">
+              <span className="w-2.5 h-2.5 rounded-sm bg-amber-300 border border-amber-400" />
+              下午場
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <span className="w-2.5 h-2.5 rounded-sm bg-indigo-300 border border-indigo-400" />
+              晚間場
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <span className="w-2.5 h-2.5 rounded-sm bg-rose-300 border border-rose-400" />
+              已額滿
+            </span>
+          </div>
+        </div>
+      )}
+
+      {/* Unified Color-Coded Date-by-Date Roster Cards */}
       {loading ? (
         <div className="space-y-3">
           {[1, 2, 3].map((n) => (
@@ -326,7 +415,7 @@ export function StaffRosterView({
         </div>
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
-          {sortedSessions.map((sess) => {
+          {visibleSessions.map((sess) => {
             const sessRegs = filteredRegistrations.filter((r) => r.sessionId === sess.id);
             const hasSearch = searchQuery.trim().length > 0;
             if (hasSearch && sessRegs.length === 0) {
@@ -335,43 +424,51 @@ export function StaffRosterView({
             }
 
             const remaining = Math.max(0, sess.capacity - sess.bookedCount);
+            const isClosed = sess.status === 'closed';
+            const isFull = remaining === 0 || sess.status === 'full';
+            const theme = getSessionCardTheme(sess);
 
             return (
               <div
                 key={sess.id}
-                className="bg-white border border-slate-200 rounded-2xl overflow-hidden flex flex-col"
+                className={`bg-white border rounded-2xl overflow-hidden flex flex-col ${theme.cardBorder}`}
               >
-                <div className="px-4 py-3.5 bg-slate-50/90 border-b border-slate-200 flex items-start justify-between gap-2.5">
+                <div
+                  className={`px-4 py-3.5 border-b flex items-start justify-between gap-2.5 ${theme.headerBg}`}
+                >
                   <div className="min-w-0 space-y-1">
-                    <h3 className="flex items-center gap-2 text-lg font-extrabold font-mono tabular-nums tracking-tight text-slate-950 leading-snug">
-                      <Calendar className="w-4 h-4 text-sky-700 shrink-0" />
+                    <h3
+                      className={`flex items-center gap-2 text-lg font-extrabold font-mono tabular-nums tracking-tight leading-snug ${theme.dateText}`}
+                    >
+                      <Calendar className={`w-4 h-4 shrink-0 ${theme.dateIcon}`} />
                       <span>
                         {formatDateSlash(sess.sessionDate)}({formatWeekdayShortZh(sess.sessionDate)})
                       </span>
                     </h3>
-                    <div className="flex items-center gap-1.5 text-base font-extrabold font-mono tabular-nums text-sky-800 leading-snug">
-                      <Clock className="w-4 h-4 text-sky-600 shrink-0" />
+                    <div
+                      className={`flex items-center gap-1.5 text-base font-extrabold font-mono tabular-nums leading-snug ${theme.timeText}`}
+                    >
+                      <Clock className={`w-4 h-4 shrink-0 ${theme.timeIcon}`} />
                       <span>
                         {sess.startTime}-{sess.endTime}
                       </span>
-                    </div>
-                    <div className="text-xs font-mono tabular-nums text-slate-500 pt-0.5">
-                      已報 {sess.bookedCount}/{sess.capacity} ·{' '}
-                      <span
-                        className={
-                          sess.status === 'closed'
-                            ? 'text-slate-400'
-                            : remaining === 0
-                              ? 'text-red-700 font-bold'
-                              : 'text-emerald-700 font-bold'
-                        }
-                      >
-                        {sess.status === 'closed'
-                          ? '已截止'
-                          : remaining === 0
-                            ? '已額滿'
-                            : `剩 ${remaining}`}
+                      <span aria-hidden="true" className="opacity-35 text-xs">
+                        ·
                       </span>
+                      <span className={`text-xs font-bold ${theme.periodText}`}>
+                        {theme.periodLabel}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2.5 pt-0.5">
+                      <div className="text-xs font-mono tabular-nums text-slate-600">
+                        已報 {sess.bookedCount}/{sess.capacity} ·{' '}
+                        <span className={`font-bold ${theme.statusText}`}>
+                          {isClosed ? '已截止' : isFull ? '已額滿' : `剩 ${remaining}`}
+                        </span>
+                      </div>
+                      <div className="h-1.5 w-16 bg-white/80 rounded-full overflow-hidden shrink-0">
+                        <div className={`h-full rounded-full ${theme.barColor} ${theme.barWidthClass}`} />
+                      </div>
                     </div>
                   </div>
 
@@ -380,7 +477,7 @@ export function StaffRosterView({
                     type="button"
                     disabled={remaining === 0}
                     onClick={() => openManual(sess.id)}
-                    className="min-h-[38px] px-3 text-xs font-semibold text-sky-800 bg-white border border-slate-200 hover:border-sky-300 hover:bg-sky-50 disabled:opacity-40 disabled:cursor-not-allowed rounded-xl inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+                    className="min-h-[38px] px-3 text-xs font-semibold text-indigo-800 bg-white border border-indigo-200 hover:bg-indigo-50 disabled:opacity-40 disabled:cursor-not-allowed rounded-xl inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
                   >
                     <Plus className="w-3.5 h-3.5" />
                     加入人員
@@ -407,7 +504,7 @@ export function StaffRosterView({
                                     value={editRegName}
                                     onChange={(e) => setEditRegName(e.target.value)}
                                     placeholder="姓名"
-                                    className="min-h-[40px] px-3 text-sm border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-sky-600"
+                                    className="min-h-[40px] px-3 text-sm border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-600"
                                   />
                                   <input
                                     type="text"
@@ -415,7 +512,7 @@ export function StaffRosterView({
                                     value={editRegNotes}
                                     onChange={(e) => setEditRegNotes(e.target.value)}
                                     placeholder="備註（選填）"
-                                    className="min-h-[40px] px-3 text-sm border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-sky-600"
+                                    className="min-h-[40px] px-3 text-sm border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-600"
                                   />
                                 </div>
                                 <div className="flex items-center justify-end gap-2">
@@ -430,7 +527,7 @@ export function StaffRosterView({
                                     type="button"
                                     disabled={savingEditId === reg.id}
                                     onClick={() => handleSaveEditReg(reg.id)}
-                                    className="min-h-[36px] px-3 text-xs font-semibold text-white bg-sky-700 rounded-lg inline-flex items-center gap-1 cursor-pointer"
+                                    className="min-h-[36px] px-3 text-xs font-semibold text-white bg-indigo-700 rounded-lg inline-flex items-center gap-1 cursor-pointer"
                                   >
                                     <Check className="w-3.5 h-3.5" />
                                     儲存
@@ -447,12 +544,12 @@ export function StaffRosterView({
                                     {reg.coachName}
                                   </span>
                                   {reg.registeredByAdmin && (
-                                    <span className="text-[11px] text-slate-400 shrink-0">
+                                    <span className="text-[11px] font-semibold text-amber-700 shrink-0">
                                       手動
                                     </span>
                                   )}
                                   {reg.notes && (
-                                    <span className="text-xs text-slate-400 truncate">
+                                    <span className="text-xs text-slate-500 truncate">
                                       · {reg.notes}
                                     </span>
                                   )}

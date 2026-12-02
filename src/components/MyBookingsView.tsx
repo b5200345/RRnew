@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Calendar, Check, Clock, Edit3, Trash2, X } from 'lucide-react';
+import { Calendar, Check, Clock, Edit3, Moon, Sun, Trash2, X } from 'lucide-react';
 import type { Registration, RRSession } from '../types';
 import {
   BLUEPRINT_LIMITS,
@@ -10,6 +10,7 @@ import {
   cancelBookingAtomic,
   updateOwnRegistrationDetails,
 } from '../services/firestoreService';
+import { getPeriodLabel, getSessionPeriod } from '../utils/sessionTheme';
 
 interface MyBookingsViewProps {
   userUid: string;
@@ -90,12 +91,12 @@ export function MyBookingsView({
 
   return (
     <div className="space-y-3">
-      <div className="bg-white border border-slate-200 rounded-2xl px-4 py-3 flex items-center justify-between gap-3 text-xs text-slate-600">
+      <div className="bg-emerald-50/75 border border-emerald-200/80 rounded-2xl px-4 py-3 flex items-center justify-between gap-3 text-xs text-emerald-900">
         <span>每人限選 1 個時段，如需改期請回到「選擇日期」直接點選「改選」。</span>
         <button
           type="button"
           onClick={onGoToBooking}
-          className="text-sky-700 font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+          className="text-emerald-800 font-bold underline whitespace-nowrap shrink-0 cursor-pointer"
         >
           去改期
         </button>
@@ -104,31 +105,47 @@ export function MyBookingsView({
         const sess = sessionMap.get(reg.sessionId);
         const isClosed = sess?.status === 'closed';
         const isEditing = editingId === reg.id;
+        const period = sess ? getSessionPeriod(sess.startTime) : null;
 
         return (
           <div
             key={reg.id}
-            className="bg-white border border-sky-200 rounded-2xl overflow-hidden"
+            className="bg-white border border-emerald-200 rounded-2xl overflow-hidden"
           >
             {/* Prominent Date & Time Header */}
-            <div className="bg-sky-50/80 border-b border-sky-200/80 px-5 py-3.5 flex items-start justify-between gap-3">
+            <div className="bg-emerald-50/85 border-b border-emerald-200/80 px-5 py-3.5 flex items-start justify-between gap-3">
               <div className="min-w-0 space-y-1">
                 <h3 className="flex items-center gap-2 text-lg sm:text-xl font-extrabold font-mono tabular-nums tracking-tight text-slate-950 leading-snug">
-                  <Calendar className="w-4 h-4 text-sky-700 shrink-0" />
+                  <Calendar className="w-4 h-4 text-emerald-700 shrink-0" />
                   <span>
                     {formatDateSlash(reg.sessionDate)}({formatWeekdayShortZh(reg.sessionDate)})
                   </span>
                 </h3>
                 {sess && (
-                  <div className="flex items-center gap-1.5 text-base font-extrabold font-mono tabular-nums text-sky-800">
-                    <Clock className="w-4 h-4 text-sky-600 shrink-0" />
+                  <div className="flex items-center gap-1.5 text-base font-extrabold font-mono tabular-nums text-emerald-900">
+                    <Clock className="w-4 h-4 text-emerald-700 shrink-0" />
                     <span>
                       {sess.startTime}-{sess.endTime}
                     </span>
+                    {period && (
+                      <>
+                        <span aria-hidden="true" className="opacity-35 text-xs">
+                          ·
+                        </span>
+                        <span className="inline-flex items-center gap-1 text-xs font-bold text-emerald-800">
+                          {period === 'evening' ? (
+                            <Moon className="w-3.5 h-3.5" />
+                          ) : (
+                            <Sun className="w-3.5 h-3.5" />
+                          )}
+                          {getPeriodLabel(period)}
+                        </span>
+                      </>
+                    )}
                   </div>
                 )}
               </div>
-              <span className="text-xs font-bold text-emerald-700 whitespace-nowrap pt-1">
+              <span className="text-xs font-bold text-emerald-800 whitespace-nowrap pt-1">
                 已報名
               </span>
             </div>

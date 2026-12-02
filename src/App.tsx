@@ -308,15 +308,49 @@ export default function App() {
     label: string;
     icon: typeof CalendarDays;
     badge?: number;
+    desktopActive: string;
+    mobileActive: string;
   }[] = isStaff
     ? [
-        { id: 'booking', label: '選擇日期', icon: CalendarDays },
-        { id: 'staff_roster', label: '報名名單', icon: ClipboardList, badge: registrations.length },
-        { id: 'session_manager', label: '時段管理', icon: SlidersHorizontal },
+        {
+          id: 'booking',
+          label: '選擇日期',
+          icon: CalendarDays,
+          desktopActive: 'text-sky-700 font-semibold border-b-2 border-sky-700',
+          mobileActive: 'text-sky-700 bg-sky-50/80',
+        },
+        {
+          id: 'staff_roster',
+          label: '報名名單',
+          icon: ClipboardList,
+          badge: registrations.length,
+          desktopActive: 'text-indigo-700 font-semibold border-b-2 border-indigo-700',
+          mobileActive: 'text-indigo-700 bg-indigo-50/80',
+        },
+        {
+          id: 'session_manager',
+          label: '時段管理',
+          icon: SlidersHorizontal,
+          desktopActive: 'text-amber-700 font-semibold border-b-2 border-amber-700',
+          mobileActive: 'text-amber-700 bg-amber-50/80',
+        },
       ]
     : [
-        { id: 'booking', label: '選擇日期', icon: CalendarDays },
-        { id: 'my_bookings', label: '我的報名', icon: CalendarCheck, badge: myRegistrations.length },
+        {
+          id: 'booking',
+          label: '選擇日期',
+          icon: CalendarDays,
+          desktopActive: 'text-sky-700 font-semibold border-b-2 border-sky-700',
+          mobileActive: 'text-sky-700 bg-sky-50/80',
+        },
+        {
+          id: 'my_bookings',
+          label: '我的報名',
+          icon: CalendarCheck,
+          badge: myRegistrations.length,
+          desktopActive: 'text-emerald-700 font-semibold border-b-2 border-emerald-700',
+          mobileActive: 'text-emerald-700 bg-emerald-50/80',
+        },
       ];
 
   return (
@@ -337,9 +371,7 @@ export default function App() {
                 type="button"
                 onClick={() => setActiveTab(item.id)}
                 className={`py-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  active
-                    ? 'text-sky-700 font-semibold border-b-2 border-sky-700'
-                    : 'text-slate-600 hover:text-slate-900'
+                  active ? item.desktopActive : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
                 {item.label}
@@ -353,7 +385,7 @@ export default function App() {
               onClick={() => setActiveTab('my_bookings')}
               className={`py-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 activeTab === 'my_bookings'
-                  ? 'text-sky-700 font-semibold border-b-2 border-sky-700'
+                  ? 'text-emerald-700 font-semibold border-b-2 border-emerald-700'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
@@ -476,7 +508,7 @@ export default function App() {
                 type="button"
                 onClick={() => setActiveTab(item.id)}
                 className={`h-full flex flex-col items-center justify-center gap-0.5 transition-colors cursor-pointer ${
-                  active ? 'text-sky-700' : 'text-slate-500'
+                  active ? item.mobileActive : 'text-slate-500'
                 }`}
               >
                 <Icon className="w-5 h-5" />

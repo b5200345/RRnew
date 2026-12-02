@@ -30,6 +30,13 @@ service cloud.firestore {
       return resource.data;
     }
 
+    // Deterministic own registration ID check (safe when resource == null during tx.get before booking)
+    function isOwnRegistrationId(registrationId) {
+      return isSignedIn()
+        && registrationId.size() > request.auth.uid.size() + 1
+        && registrationId[registrationId.size() - request.auth.uid.size() - 1 : registrationId.size()] == '_' + request.auth.uid;
+    }
+
     // Zero-lookup bootstrapped admin check (safe for both single-doc ops and list queries)
     function isBootstrappedAdmin() {
       return isVerifiedUser() && request.auth.token.email == 'b5200345@gmail.com';
@@ -229,7 +236,7 @@ service cloud.firestore {
       allow get: if isVerifiedUser()
         && (
           isBootstrappedAdmin()
-          || (existing().staffEmails is list && request.auth.token.email in existing().staffEmails)
+          || (resource != null && existing().staffEmails is list && request.auth.token.email in existing().staffEmails)
         );
       allow list: if false;
 
@@ -290,7 +297,10 @@ service cloud.firestore {
     match /rr_sessions/{sessionId} {
       allow get: if isSignedIn()
         && isValidId(sessionId)
-        && (existing().isPublished == true || isAdmin());
+        && (
+          (resource != null && existing().isPublished == true)
+          || isAdmin()
+        );
 
       // Pillar 8: Zero get()/exists() in allow list; validates resource.data directly
       allow list: if isSignedIn()
@@ -379,8 +389,9 @@ service cloud.firestore {
       allow get: if isSignedIn()
         && isValidId(registrationId)
         && (
-          existing().coachUid == request.auth.uid
-          || isStaffOnDoc(existing())
+          (resource == null && isOwnRegistrationId(registrationId))
+          || (resource != null && existing().coachUid == request.auth.uid)
+          || (resource != null && isStaffOnDoc(existing()))
           || isAdmin()
         );
 

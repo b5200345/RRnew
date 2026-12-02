@@ -5,8 +5,10 @@ import {
   Clock,
   Edit3,
   Lock,
+  Moon,
   Plus,
   RotateCcw,
+  Sun,
   Trash2,
   Unlock,
   X,
@@ -27,6 +29,7 @@ import {
   toggleSessionClosed,
   updateRRSession,
 } from '../services/firestoreService';
+import { getSessionCardTheme } from '../utils/sessionTheme';
 
 interface SessionManagerViewProps {
   adminUid: string;
@@ -215,7 +218,7 @@ export function SessionManagerView({
         <button
           type="button"
           onClick={openCreate}
-          className="flex-1 sm:flex-none min-h-[44px] px-4 text-sm font-semibold text-white bg-sky-700 hover:bg-sky-800 rounded-xl flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer"
+          className="flex-1 sm:flex-none min-h-[44px] px-4 text-sm font-semibold text-white bg-amber-700 hover:bg-amber-800 rounded-xl flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer"
         >
           <CalendarPlus className="w-4 h-4" />
           新增時段
@@ -231,110 +234,123 @@ export function SessionManagerView({
         </button>
       </div>
 
-      {/* Mobile-First Session Management List */}
-      <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden divide-y divide-slate-100">
-        {sortedSessions.length === 0 ? (
-          <div className="p-8 text-center text-sm text-slate-500">
-            目前沒有任何時段，請點擊「補齊 7 個預設時段」或「新增時段」。
-          </div>
-        ) : (
-          sortedSessions.map((sess) => {
+      {/* Color-Coded Session Management Cards */}
+      {sortedSessions.length === 0 ? (
+        <div className="bg-white border border-slate-200 rounded-2xl p-8 text-center text-sm text-slate-500">
+          目前沒有任何時段，請點擊「補齊 7 個預設時段」或「新增時段」。
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+          {sortedSessions.map((sess) => {
             const remaining = Math.max(0, sess.capacity - sess.bookedCount);
+            const isClosed = sess.status === 'closed';
+            const isFull = remaining === 0 || sess.status === 'full';
+            const theme = getSessionCardTheme(sess);
+
             return (
               <div
                 key={sess.id}
-                className="px-4 py-3.5 flex items-center justify-between gap-3"
+                className={`bg-white border rounded-2xl overflow-hidden ${theme.cardBorder}`}
               >
-                <div className="min-w-0 space-y-1">
-                  <h3 className="flex items-center gap-1.5 text-base sm:text-lg font-extrabold font-mono tabular-nums tracking-tight text-slate-950 leading-snug">
-                    <Calendar className="w-4 h-4 text-sky-700 shrink-0" />
-                    <span>
-                      {formatDateSlash(sess.sessionDate)}({formatWeekdayShortZh(sess.sessionDate)})
-                    </span>
-                  </h3>
-                  <div className="flex items-center gap-1.5 text-sm sm:text-base font-extrabold font-mono tabular-nums text-sky-800 leading-snug">
-                    <Clock className="w-3.5 h-3.5 text-sky-600 shrink-0" />
-                    <span>
-                      {sess.startTime}-{sess.endTime}
-                    </span>
+                <div
+                  className={`px-4 py-3 border-b flex items-start justify-between gap-2 ${theme.headerBg}`}
+                >
+                  <div className="min-w-0 space-y-1">
+                    <h3
+                      className={`flex items-center gap-1.5 text-base sm:text-lg font-extrabold font-mono tabular-nums tracking-tight leading-snug ${theme.dateText}`}
+                    >
+                      <Calendar className={`w-4 h-4 shrink-0 ${theme.dateIcon}`} />
+                      <span>
+                        {formatDateSlash(sess.sessionDate)}({formatWeekdayShortZh(sess.sessionDate)})
+                      </span>
+                    </h3>
+                    <div
+                      className={`flex items-center gap-1.5 text-sm sm:text-base font-extrabold font-mono tabular-nums leading-snug ${theme.timeText}`}
+                    >
+                      <Clock className={`w-3.5 h-3.5 shrink-0 ${theme.timeIcon}`} />
+                      <span>
+                        {sess.startTime}-{sess.endTime}
+                      </span>
+                    </div>
                   </div>
-                  <div className="text-xs font-mono tabular-nums text-slate-500 flex flex-wrap items-center gap-x-2 pt-0.5">
+                  <span
+                    className={`inline-flex items-center gap-1 text-xs font-bold whitespace-nowrap pt-0.5 ${theme.periodText}`}
+                  >
+                    {theme.period === 'evening' ? (
+                      <Moon className="w-3.5 h-3.5 shrink-0" />
+                    ) : (
+                      <Sun className="w-3.5 h-3.5 shrink-0" />
+                    )}
+                    {theme.periodLabel}
+                  </span>
+                </div>
+
+                <div className="px-4 py-2.5 flex items-center justify-between gap-3">
+                  <div className="text-xs font-mono tabular-nums text-slate-600 flex flex-wrap items-center gap-x-2">
                     <span>
                       已報 {sess.bookedCount}/{sess.capacity}
                     </span>
                     <span aria-hidden="true">·</span>
-                    <span
-                      className={
-                        sess.status === 'closed'
-                          ? 'text-slate-400'
-                          : remaining === 0
-                            ? 'text-red-700 font-bold'
-                            : 'text-emerald-700 font-bold'
-                      }
-                    >
-                      {sess.status === 'closed'
-                        ? '已截止'
-                        : remaining === 0
-                          ? '已滿'
-                          : `剩 ${remaining}`}
+                    <span className={`font-bold ${theme.statusText}`}>
+                      {isClosed ? '已截止' : isFull ? '已滿' : `剩 ${remaining}`}
                     </span>
                   </div>
-                </div>
 
-                {confirmDeleteId === sess.id ? (
-                  <div className="flex items-center gap-2 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => handleDelete(sess)}
-                      className="min-h-[36px] px-2.5 text-xs font-semibold text-white bg-red-600 rounded-lg cursor-pointer"
-                    >
-                      確認刪除
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setConfirmDeleteId(null)}
-                      className="min-h-[36px] px-2 text-xs text-slate-500 cursor-pointer"
-                    >
-                      取消
-                    </button>
-                  </div>
-                ) : (
-                  <div className="flex items-center gap-1 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => openEdit(sess)}
-                      className="min-w-[40px] min-h-[40px] flex items-center justify-center text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-xl cursor-pointer"
-                      aria-label="編輯時段"
-                    >
-                      <Edit3 className="w-4 h-4" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleToggleClosed(sess)}
-                      className="min-w-[40px] min-h-[40px] flex items-center justify-center text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-xl cursor-pointer"
-                      aria-label={sess.status === 'closed' ? '重新開放' : '截止報名'}
-                    >
-                      {sess.status === 'closed' ? (
-                        <Unlock className="w-4 h-4" />
-                      ) : (
-                        <Lock className="w-4 h-4" />
-                      )}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setConfirmDeleteId(sess.id)}
-                      className="min-w-[40px] min-h-[40px] flex items-center justify-center text-slate-400 hover:text-red-700 hover:bg-red-50 rounded-xl cursor-pointer"
-                      aria-label="刪除時段"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  </div>
-                )}
+                  {confirmDeleteId === sess.id ? (
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => handleDelete(sess)}
+                        className="min-h-[36px] px-2.5 text-xs font-semibold text-white bg-rose-600 rounded-lg cursor-pointer"
+                      >
+                        確認刪除
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteId(null)}
+                        className="min-h-[36px] px-2 text-xs text-slate-500 cursor-pointer"
+                      >
+                        取消
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => openEdit(sess)}
+                        className="min-w-[40px] min-h-[40px] flex items-center justify-center text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-xl cursor-pointer"
+                        aria-label="編輯時段"
+                      >
+                        <Edit3 className="w-4 h-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleToggleClosed(sess)}
+                        className="min-w-[40px] min-h-[40px] flex items-center justify-center text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-xl cursor-pointer"
+                        aria-label={sess.status === 'closed' ? '重新開放' : '截止報名'}
+                      >
+                        {sess.status === 'closed' ? (
+                          <Unlock className="w-4 h-4 text-emerald-700" />
+                        ) : (
+                          <Lock className="w-4 h-4" />
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteId(sess.id)}
+                        className="min-w-[40px] min-h-[40px] flex items-center justify-center text-slate-400 hover:text-rose-700 hover:bg-rose-50 rounded-xl cursor-pointer"
+                        aria-label="刪除時段"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  )}
+                </div>
               </div>
             );
-          })
-        )}
-      </div>
+          })}
+        </div>
+      )}
 
       {/* Compact Staff Access Section */}
       <div className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 space-y-3">
