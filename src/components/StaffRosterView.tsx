@@ -1,24 +1,31 @@
 import { useMemo, useState } from 'react';
 import {
+  BellRing,
   Calendar,
   Check,
+  CheckCheck,
+  ChevronDown,
+  ChevronUp,
   Clock,
   Copy,
   Download,
   Edit3,
   FileSpreadsheet,
+  History,
   Moon,
   Plus,
+  RotateCcw,
   Search,
   Sun,
   Trash2,
   UserPlus,
   X,
 } from 'lucide-react';
-import type { Registration, RRSession } from '../types';
+import type { Registration, RosterChange, RRSession } from '../types';
 import {
   BLUEPRINT_LIMITS,
   formatDateSlash,
+  formatTimestampZh,
   formatWeekdayShortZh,
 } from '../types';
 import {
@@ -30,28 +37,92 @@ import {
   adminAddManualRegistration,
   adminDeleteRegistration,
   adminUpdateRegistrationDetails,
+  markRosterChangesRead,
 } from '../services/firestoreService';
 import { getSessionCardTheme, getSessionPeriod } from '../utils/sessionTheme';
 
 interface StaffRosterViewProps {
   adminUid: string;
+  adminName: string;
   sessions: RRSession[];
   registrations: Registration[];
+  rosterChanges: RosterChange[];
   loading: boolean;
   onNotify: (message: string, type?: 'success' | 'error') => void;
 }
 
 type PeriodFilter = 'all' | 'afternoon' | 'evening';
 
+interface ChangeBadgeMeta {
+  label: string;
+  badgeClass: string;
+  description: string;
+}
+
+function getChangeMetaForSession(change: RosterChange, sessionId?: string): ChangeBadgeMeta {
+  if (change.eventType === 'booked') {
+    return {
+      label: '新報名',
+      badgeClass: 'bg-sky-100 text-sky-900 border border-sky-200',
+      description: change.detail || '新選擇此場次',
+    };
+  }
+  if (change.eventType === 'cancelled') {
+    return {
+      label: '取消報名',
+      badgeClass: 'bg-rose-100 text-rose-900 border border-rose-200',
+      description: change.detail || '已取消此場次報名',
+    };
+  }
+  if (change.eventType === 'switched') {
+    const prevLabel = change.previousSessionDate
+      ? `${formatDateSlash(change.previousSessionDate)}(${formatWeekdayShortZh(change.previousSessionDate)})`
+      : '';
+    const nextLabel = `${formatDateSlash(change.sessionDate)}(${formatWeekdayShortZh(change.sessionDate)})`;
+
+    if (sessionId && change.previousSessionId === sessionId) {
+      return {
+        label: '改期移出',
+        badgeClass: 'bg-orange-100 text-orange-900 border border-orange-200',
+        description: `已改期至 ${nextLabel} ${change.sessionTime}`,
+      };
+    }
+    if (sessionId && change.sessionId === sessionId) {
+      return {
+        label: '改期移入',
+        badgeClass: 'bg-amber-100 text-amber-900 border border-amber-200',
+        description: prevLabel
+          ? `由 ${prevLabel} 改期至此`
+          : change.detail || '改期至此場次',
+      };
+    }
+    return {
+      label: '改期變動',
+      badgeClass: 'bg-amber-100 text-amber-900 border border-amber-200',
+      description: change.detail || `改期至 ${nextLabel}`,
+    };
+  }
+  return {
+    label: '資料更新',
+    badgeClass: 'bg-indigo-100 text-indigo-900 border border-indigo-200',
+    description: change.detail || '修改姓名或備註',
+  };
+}
+
 export function StaffRosterView({
   adminUid,
+  adminName,
   sessions,
   registrations,
+  rosterChanges,
   loading,
   onNotify,
 }: StaffRosterViewProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [periodFilter, setPeriodFilter] = useState<PeriodFilter>('all');
+  const [onlyUnreadSessions, setOnlyUnreadSessions] = useState(false);
+  const [showReadHistory, setShowReadHistory] = useState(false);
+  const [busyReadKey, setBusyReadKey] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [busyDeleteId, setBusyDeleteId] = useState<string | null>(null);
 
@@ -84,10 +155,55 @@ export function StaffRosterView({
     return { all: sortedSessions.length, afternoon, evening };
   }, [sortedSessions]);
 
+  const unreadChanges = useMemo(() => {
+    return rosterChanges.filter((c) => !c.isRead);
+  }, [rosterChanges]);
+
+  const readChanges = useMemo(() => {
+    return rosterChanges.filter((c) => c.isRead).slice(0, 30);
+  }, [rosterChanges]);
+
+  const unreadBySessionId = useMemo(() => {
+    const map = new Map<string, RosterChange[]>();
+    const pushTo = (sid: string, chg: RosterChange) => {
+      if (!sid) return;
+      const list = map.get(sid) || [];
+      list.push(chg);
+      map.set(sid, list);
+    };
+    for (const chg of unreadChanges) {
+      pushTo(chg.sessionId, chg);
+      if (chg.eventType === 'switched' && chg.previousSessionId) {
+        pushTo(chg.previousSessionId, chg);
+      }
+    }
+    return map;
+  }, [unreadChanges]);
+
+  // Highlight rows for newly added, switched-in, or updated registrants on a date card
+  const unreadHighlightByRegKey = useMemo(() => {
+    const map = new Map<string, RosterChange>();
+    for (const chg of unreadChanges) {
+      if (chg.eventType === 'cancelled') continue;
+      const key = `${chg.sessionId}_${chg.coachUid}`;
+      if (!map.has(key)) {
+        map.set(key, chg);
+      }
+    }
+    return map;
+  }, [unreadChanges]);
+
   const visibleSessions = useMemo(() => {
-    if (periodFilter === 'all') return sortedSessions;
-    return sortedSessions.filter((s) => getSessionPeriod(s.startTime) === periodFilter);
-  }, [sortedSessions, periodFilter]);
+    return sortedSessions.filter((s) => {
+      if (periodFilter !== 'all' && getSessionPeriod(s.startTime) !== periodFilter) {
+        return false;
+      }
+      if (onlyUnreadSessions && unreadChanges.length > 0) {
+        return (unreadBySessionId.get(s.id)?.length || 0) > 0;
+      }
+      return true;
+    });
+  }, [sortedSessions, periodFilter, onlyUnreadSessions, unreadChanges.length, unreadBySessionId]);
 
   const sessionsMap = useMemo(() => {
     const map = new Map<string, RRSession>();
@@ -258,6 +374,32 @@ export function StaffRosterView({
     }
   };
 
+  const handleMarkChangesRead = async (
+    changeIds: string[],
+    busyKey: string,
+    markRead = true
+  ) => {
+    if (changeIds.length === 0) return;
+    setBusyReadKey(busyKey);
+    try {
+      await markRosterChangesRead(changeIds, adminUid, adminName, markRead);
+      if (markRead) {
+        onNotify(
+          changeIds.length === 1
+            ? '已標記為已讀確認。'
+            : `已確認 ${changeIds.length} 筆異動提醒。`,
+          'success'
+        );
+      } else {
+        onNotify('已重新標記為未讀提醒。', 'success');
+      }
+    } catch (error) {
+      onNotify(error instanceof Error ? error.message : '更新已讀狀態失敗。', 'error');
+    } finally {
+      setBusyReadKey(null);
+    }
+  };
+
   return (
     <div className="space-y-4">
       {/* Color-Coded Compact Stats Bar */}
@@ -281,6 +423,103 @@ export function StaffRosterView({
           </div>
         </div>
       </div>
+
+      {/* Pending Administrative Change Alerts Banner */}
+      {unreadChanges.length > 0 && (
+        <section
+          aria-label="待確認名單異動提醒"
+          className="bg-rose-50/85 border-2 border-rose-300 rounded-2xl overflow-hidden"
+        >
+          <div className="px-4 py-3 bg-rose-100/75 border-b border-rose-200 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="w-7 h-7 rounded-xl bg-rose-600 text-white flex items-center justify-center shrink-0">
+                <BellRing className="w-4 h-4" />
+              </span>
+              <div className="min-w-0">
+                <h2 className="text-sm font-bold text-rose-950 leading-tight">
+                  待確認名單異動（{unreadChanges.length} 筆未讀）
+                </h2>
+                <p className="text-[11px] text-rose-800/90 mt-0.5">
+                  下方對應日期卡片也已同步標示提醒，行政作業處理完畢後可點「已讀確認」
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setOnlyUnreadSessions((prev) => !prev)}
+                className={`min-h-[36px] px-3 text-xs font-semibold rounded-xl border transition-colors whitespace-nowrap cursor-pointer ${
+                  onlyUnreadSessions
+                    ? 'bg-rose-700 text-white border-rose-700'
+                    : 'bg-white text-rose-900 border-rose-200 hover:bg-rose-100/70'
+                }`}
+              >
+                {onlyUnreadSessions ? '顯示全部場次' : '只看異動場次'}
+              </button>
+              <button
+                type="button"
+                disabled={busyReadKey === 'all'}
+                onClick={() =>
+                  void handleMarkChangesRead(
+                    unreadChanges.map((c) => c.id),
+                    'all',
+                    true
+                  )
+                }
+                className="min-h-[36px] px-3 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-50 rounded-xl inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+              >
+                <CheckCheck className="w-3.5 h-3.5" />
+                {busyReadKey === 'all' ? '處理中…' : '全部已讀確認'}
+              </button>
+            </div>
+          </div>
+
+          <ul className="divide-y divide-rose-200/70 max-h-64 overflow-y-auto">
+            {unreadChanges.map((chg) => {
+              const meta = getChangeMetaForSession(chg);
+              const dateLabel = `${formatDateSlash(chg.sessionDate)}(${formatWeekdayShortZh(chg.sessionDate)})`;
+              const isBusy = busyReadKey === chg.id || busyReadKey === 'all';
+              return (
+                <li
+                  key={chg.id}
+                  className="px-4 py-2.5 flex items-center justify-between gap-3 bg-white/80"
+                >
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                      <span
+                        className={`px-1.5 py-0.5 rounded-md text-[11px] font-bold shrink-0 ${meta.badgeClass}`}
+                      >
+                        {meta.label}
+                      </span>
+                      <span className="font-bold font-mono tabular-nums text-slate-900">
+                        {dateLabel} {chg.sessionTime}
+                      </span>
+                      <span className="font-bold text-slate-950">{chg.coachName}</span>
+                    </div>
+                    <div className="text-xs text-slate-600 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                      <span>{meta.description}</span>
+                      <span className="text-[11px] font-mono tabular-nums text-slate-400">
+                        {formatTimestampZh(chg.createdAt)}
+                      </span>
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => void handleMarkChangesRead([chg.id], chg.id, true)}
+                    className="min-h-[36px] px-3 text-xs font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 disabled:opacity-50 rounded-xl inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <Check className="w-3.5 h-3.5" />
+                    已讀確認
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        </section>
+      )}
 
       {/* Search, Manual Add & Instant Export Controls */}
       <div className="bg-white border border-indigo-200/70 rounded-2xl p-4 space-y-3">
@@ -427,24 +666,38 @@ export function StaffRosterView({
             const isClosed = sess.status === 'closed';
             const isFull = remaining === 0 || sess.status === 'full';
             const theme = getSessionCardTheme(sess);
+            const sessionUnread = unreadBySessionId.get(sess.id) || [];
+            const hasUnread = sessionUnread.length > 0;
 
             return (
               <div
                 key={sess.id}
-                className={`bg-white border rounded-2xl overflow-hidden flex flex-col ${theme.cardBorder}`}
+                className={`bg-white border rounded-2xl overflow-hidden flex flex-col ${
+                  hasUnread
+                    ? 'border-rose-300 ring-2 ring-rose-300/75 shadow-sm'
+                    : theme.cardBorder
+                }`}
               >
                 <div
                   className={`px-4 py-3.5 border-b flex items-start justify-between gap-2.5 ${theme.headerBg}`}
                 >
                   <div className="min-w-0 space-y-1">
-                    <h3
-                      className={`flex items-center gap-2 text-lg font-extrabold font-mono tabular-nums tracking-tight leading-snug ${theme.dateText}`}
-                    >
-                      <Calendar className={`w-4 h-4 shrink-0 ${theme.dateIcon}`} />
-                      <span>
-                        {formatDateSlash(sess.sessionDate)}({formatWeekdayShortZh(sess.sessionDate)})
-                      </span>
-                    </h3>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h3
+                        className={`flex items-center gap-2 text-lg font-extrabold font-mono tabular-nums tracking-tight leading-snug ${theme.dateText}`}
+                      >
+                        <Calendar className={`w-4 h-4 shrink-0 ${theme.dateIcon}`} />
+                        <span>
+                          {formatDateSlash(sess.sessionDate)}({formatWeekdayShortZh(sess.sessionDate)})
+                        </span>
+                      </h3>
+                      {hasUnread && (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-600 text-white text-[11px] font-bold whitespace-nowrap">
+                          <BellRing className="w-3 h-3" />
+                          {sessionUnread.length} 筆異動
+                        </span>
+                      )}
+                    </div>
                     <div
                       className={`flex items-center gap-1.5 text-base font-extrabold font-mono tabular-nums leading-snug ${theme.timeText}`}
                     >
@@ -484,6 +737,79 @@ export function StaffRosterView({
                   </button>
                 </div>
 
+                {/* Per-Date Inline Change Alerts Strip */}
+                {hasUnread && (
+                  <div className="px-4 py-2.5 bg-rose-50/90 border-b border-rose-200 space-y-2">
+                    {sessionUnread.length > 1 && (
+                      <div className="flex items-center justify-between gap-2 pb-1 border-b border-rose-200/70">
+                        <span className="text-[11px] font-bold text-rose-900">
+                          本日期有 {sessionUnread.length} 筆待確認異動
+                        </span>
+                        <button
+                          type="button"
+                          disabled={busyReadKey === `sess_${sess.id}` || busyReadKey === 'all'}
+                          onClick={() =>
+                            void handleMarkChangesRead(
+                              sessionUnread.map((c) => c.id),
+                              `sess_${sess.id}`,
+                              true
+                            )
+                          }
+                          className="min-h-[30px] px-2.5 text-[11px] font-semibold text-white bg-rose-700 hover:bg-rose-800 disabled:opacity-50 rounded-lg inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <CheckCheck className="w-3 h-3" />
+                          本日期全部已讀
+                        </button>
+                      </div>
+                    )}
+
+                    <ul className="space-y-1.5">
+                      {sessionUnread.map((chg) => {
+                        const meta = getChangeMetaForSession(chg, sess.id);
+                        const isBusy =
+                          busyReadKey === chg.id ||
+                          busyReadKey === `sess_${sess.id}` ||
+                          busyReadKey === 'all';
+                        return (
+                          <li
+                            key={`${sess.id}_${chg.id}`}
+                            className="flex items-center justify-between gap-2 bg-white/95 border border-rose-200/80 rounded-xl px-3 py-2"
+                          >
+                            <div className="min-w-0 space-y-0.5">
+                              <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                                <span
+                                  className={`px-1.5 py-0.5 rounded-md text-[11px] font-bold shrink-0 ${meta.badgeClass}`}
+                                >
+                                  {meta.label}
+                                </span>
+                                <span className="font-bold text-slate-950 truncate">
+                                  {chg.coachName}
+                                </span>
+                                <span className="text-[11px] font-mono tabular-nums text-slate-400">
+                                  {formatTimestampZh(chg.createdAt)}
+                                </span>
+                              </div>
+                              <div className="text-xs text-slate-600 leading-snug">
+                                {meta.description}
+                              </div>
+                            </div>
+
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => void handleMarkChangesRead([chg.id], chg.id, true)}
+                              className="min-h-[34px] px-2.5 text-xs font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 disabled:opacity-50 rounded-lg inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+                            >
+                              <Check className="w-3.5 h-3.5" />
+                              已讀確認
+                            </button>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </div>
+                )}
+
                 <div className="px-4 py-2 flex-1">
                   {sessRegs.length === 0 ? (
                     <div className="py-4 text-xs text-slate-400 text-center">
@@ -493,8 +819,22 @@ export function StaffRosterView({
                     <ul className="divide-y divide-slate-100">
                       {sessRegs.map((reg, idx) => {
                         const isEditing = editingRegId === reg.id;
+                        const rowUnreadChange = !reg.registeredByAdmin
+                          ? unreadHighlightByRegKey.get(`${sess.id}_${reg.coachUid}`)
+                          : undefined;
+                        const rowUnreadMeta = rowUnreadChange
+                          ? getChangeMetaForSession(rowUnreadChange, sess.id)
+                          : null;
+
                         return (
-                          <li key={reg.id} className="py-2.5 text-sm">
+                          <li
+                            key={reg.id}
+                            className={`py-2.5 text-sm ${
+                              rowUnreadMeta && !isEditing
+                                ? 'bg-amber-50/75 -mx-2 px-2 rounded-xl my-0.5'
+                                : ''
+                            }`}
+                          >
                             {isEditing ? (
                               <div className="space-y-2">
                                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -536,13 +876,20 @@ export function StaffRosterView({
                               </div>
                             ) : (
                               <div className="flex items-center justify-between gap-2">
-                                <div className="min-w-0 flex items-center gap-2.5">
+                                <div className="min-w-0 flex items-center gap-2">
                                   <span className="text-xs font-mono tabular-nums text-slate-400 w-5 shrink-0">
                                     {String(idx + 1).padStart(2, '0')}
                                   </span>
                                   <span className="font-semibold text-slate-900 truncate">
                                     {reg.coachName}
                                   </span>
+                                  {rowUnreadMeta && (
+                                    <span
+                                      className={`px-1.5 py-0.5 rounded text-[10px] font-bold shrink-0 ${rowUnreadMeta.badgeClass}`}
+                                    >
+                                      {rowUnreadMeta.label}
+                                    </span>
+                                  )}
                                   {reg.registeredByAdmin && (
                                     <span className="text-[11px] font-semibold text-amber-700 shrink-0">
                                       手動
@@ -607,6 +954,70 @@ export function StaffRosterView({
             );
           })}
         </div>
+      )}
+
+      {/* Collapsible Confirmed Change History */}
+      {readChanges.length > 0 && (
+        <section className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
+          <button
+            type="button"
+            onClick={() => setShowReadHistory((prev) => !prev)}
+            className="w-full px-4 py-3 flex items-center justify-between gap-2 text-left hover:bg-slate-50 transition-colors cursor-pointer"
+          >
+            <span className="inline-flex items-center gap-2 text-xs font-semibold text-slate-700">
+              <History className="w-4 h-4 text-slate-400" />
+              已確認異動紀錄（最近 {readChanges.length} 筆）
+            </span>
+            {showReadHistory ? (
+              <ChevronUp className="w-4 h-4 text-slate-400" />
+            ) : (
+              <ChevronDown className="w-4 h-4 text-slate-400" />
+            )}
+          </button>
+
+          {showReadHistory && (
+            <ul className="border-t border-slate-100 divide-y divide-slate-100">
+              {readChanges.map((chg) => {
+                const meta = getChangeMetaForSession(chg);
+                const dateLabel = `${formatDateSlash(chg.sessionDate)}(${formatWeekdayShortZh(chg.sessionDate)})`;
+                return (
+                  <li
+                    key={chg.id}
+                    className="px-4 py-2.5 flex items-center justify-between gap-3 text-xs"
+                  >
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span
+                          className={`px-1.5 py-0.5 rounded text-[10px] font-semibold opacity-80 ${meta.badgeClass}`}
+                        >
+                          {meta.label}
+                        </span>
+                        <span className="font-mono tabular-nums font-semibold text-slate-700">
+                          {dateLabel}
+                        </span>
+                        <span className="font-semibold text-slate-900">{chg.coachName}</span>
+                        <span className="text-slate-500">{meta.description}</span>
+                      </div>
+                      <div className="text-[11px] text-slate-400">
+                        {formatTimestampZh(chg.createdAt)} · 已由 {chg.readByName || '工作人員'} 確認
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled={busyReadKey === chg.id}
+                      onClick={() => void handleMarkChangesRead([chg.id], chg.id, false)}
+                      className="min-h-[32px] px-2.5 text-[11px] font-medium text-slate-600 hover:text-slate-900 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-lg inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      標回未讀
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </section>
       )}
 
       {/* Manual Add Personnel Bottom Sheet */}

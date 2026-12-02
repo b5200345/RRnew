@@ -39,25 +39,30 @@ service cloud.firestore {
 
     // Zero-lookup bootstrapped admin check (safe for both single-doc ops and list queries)
     function isBootstrappedAdmin() {
-      return isVerifiedUser() && request.auth.token.email == 'b5200345@gmail.com';
+      return isVerifiedUser()
+        && request.auth.token.email is string
+        && request.auth.token.email.lower() == 'b5200345@gmail.com';
     }
 
     // Relational staff check via PII-isolated /settings/staff_access (ONLY on single-doc ops, NEVER inside allow list)
     function isOrgStaff() {
       return isVerifiedUser()
+        && request.auth.token.email is string
         && exists(/databases/$(database)/documents/settings/staff_access)
         && get(/databases/$(database)/documents/settings/staff_access).data.staffEmails is list
-        && request.auth.token.email in get(/databases/$(database)/documents/settings/staff_access).data.staffEmails;
+        && request.auth.token.email.lower() in get(/databases/$(database)/documents/settings/staff_access).data.staffEmails;
     }
 
     function isAdmin() {
       return isBootstrappedAdmin() || isOrgStaff();
     }
 
-    // Zero-lookup staff check against bounded opaque staffUids synced onto the document (safe for allow list)
+    // Zero-lookup staff check against bounded opaque staffUids synced onto the document.
+    // Intentionally omits `is list` here so Firestore's static query planner can prove
+    // `where('staffUids', 'array-contains', request.auth.uid)` on allow list queries
+    // (`staffUids` is strictly enforced as a list on every create/update via isValidStaffUids).
     function isStaffOnDoc(docData) {
       return isVerifiedUser()
-        && docData.staffUids is list
         && request.auth.uid in docData.staffUids;
     }
 
@@ -80,6 +85,10 @@ service cloud.firestore {
 
     function isValidTimeString(val) {
       return val is string && val.size() == 5 && val.matches('^[0-9]{2}:[0-9]{2}$');
+    }
+
+    function isValidTimeRangeString(val) {
+      return val is string && val.size() == 11 && val.matches('^[0-9]{2}:[0-9]{2}-[0-9]{2}:[0-9]{2}$');
     }
 
     function isValidBranch(val) {
@@ -194,6 +203,45 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidRosterChange(data) {
+      return data.keys().hasAll([
+          'id', 'eventType', 'sessionId', 'sessionDate', 'sessionTime',
+          'previousSessionId', 'previousSessionDate', 'previousSessionTime',
+          'coachUid', 'coachName', 'detail',
+          'isRead', 'readByUid', 'readByName',
+          'staffUids', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'eventType', 'sessionId', 'sessionDate', 'sessionTime',
+          'previousSessionId', 'previousSessionDate', 'previousSessionTime',
+          'coachUid', 'coachName', 'detail',
+          'isRead', 'readByUid', 'readByName',
+          'staffUids', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.eventType is string && data.eventType.size() >= 6 && data.eventType.size() <= 9
+        && data.eventType in ['booked', 'cancelled', 'switched', 'updated']
+        && isValidId(data.sessionId)
+        && isValidDateString(data.sessionDate)
+        && isValidTimeRangeString(data.sessionTime)
+        && data.previousSessionId is string && data.previousSessionId.size() <= 128
+        && (data.previousSessionId == '' || isValidId(data.previousSessionId))
+        && data.previousSessionDate is string && data.previousSessionDate.size() <= 10
+        && (data.previousSessionDate == '' || isValidDateString(data.previousSessionDate))
+        && data.previousSessionTime is string && data.previousSessionTime.size() <= 11
+        && (data.previousSessionTime == '' || isValidTimeRangeString(data.previousSessionTime))
+        && isValidId(data.coachUid)
+        && data.coachName is string && data.coachName.size() >= 1 && data.coachName.size() <= 60
+        && data.detail is string && data.detail.size() <= 200
+        && data.isRead is bool
+        && data.readByUid is string && data.readByUid.size() <= 128
+        && (data.readByUid == '' || isValidId(data.readByUid))
+        && data.readByName is string && data.readByName.size() <= 60
+        && isValidStaffUids(data.staffUids)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     function matchesPublicStaffUids(listVal) {
       return (
         !exists(/databases/$(database)/documents/settings/public) && listVal.size() == 0
@@ -236,7 +284,12 @@ service cloud.firestore {
       allow get: if isVerifiedUser()
         && (
           isBootstrappedAdmin()
-          || (resource != null && existing().staffEmails is list && request.auth.token.email in existing().staffEmails)
+          || (
+            resource != null
+            && request.auth.token.email is string
+            && existing().staffEmails is list
+            && request.auth.token.email.lower() in existing().staffEmails
+          )
         );
       allow list: if false;
 
@@ -513,6 +566,106 @@ service cloud.firestore {
             )
           )
         );
+    }
+
+    // =========================================================
+    // Collection 5: /roster_changes/{changeId} (Staff Change Alerts)
+    // =========================================================
+    match /roster_changes/{changeId} {
+      allow get: if isSignedIn()
+        && isValidId(changeId)
+        && (
+          isAdmin()
+          || (resource != null && isStaffOnDoc(existing()))
+        );
+
+      // Pillar 8: Zero get()/exists() in allow list; strictly scoped to bootstrapped admin or staffUids
+      allow list: if isSignedIn()
+        && (
+          isBootstrappedAdmin()
+          || isStaffOnDoc(resource.data)
+        );
+
+      // Pillar 7: Atomically tied to real coach booking / cancellation / switch / edit transactions
+      allow create: if isVerifiedUser()
+        && isValidId(changeId)
+        && isValidRosterChange(incoming())
+        && incoming().id == changeId
+        && incoming().coachUid == request.auth.uid
+        && incoming().isRead == false
+        && incoming().readByUid == ''
+        && incoming().readByName == ''
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/rr_sessions/$(incoming().sessionId))
+        && incoming().sessionDate == get(/databases/$(database)/documents/rr_sessions/$(incoming().sessionId)).data.sessionDate
+        && matchesPublicStaffUids(incoming().staffUids)
+        && (
+          (
+            incoming().eventType == 'booked'
+            && incoming().previousSessionId == ''
+            && incoming().previousSessionDate == ''
+            && incoming().previousSessionTime == ''
+            && !exists(/databases/$(database)/documents/registrations/$(incoming().sessionId + '_' + request.auth.uid))
+            && existsAfter(/databases/$(database)/documents/registrations/$(incoming().sessionId + '_' + request.auth.uid))
+          )
+          ||
+          (
+            incoming().eventType == 'cancelled'
+            && incoming().previousSessionId == ''
+            && incoming().previousSessionDate == ''
+            && incoming().previousSessionTime == ''
+            && exists(/databases/$(database)/documents/registrations/$(incoming().sessionId + '_' + request.auth.uid))
+            && !existsAfter(/databases/$(database)/documents/registrations/$(incoming().sessionId + '_' + request.auth.uid))
+          )
+          ||
+          (
+            incoming().eventType == 'switched'
+            && isValidId(incoming().previousSessionId)
+            && isValidDateString(incoming().previousSessionDate)
+            && isValidTimeRangeString(incoming().previousSessionTime)
+            && incoming().previousSessionId != incoming().sessionId
+            && exists(/databases/$(database)/documents/rr_sessions/$(incoming().previousSessionId))
+            && incoming().previousSessionDate == get(/databases/$(database)/documents/rr_sessions/$(incoming().previousSessionId)).data.sessionDate
+            && exists(/databases/$(database)/documents/registrations/$(incoming().previousSessionId + '_' + request.auth.uid))
+            && !existsAfter(/databases/$(database)/documents/registrations/$(incoming().previousSessionId + '_' + request.auth.uid))
+            && existsAfter(/databases/$(database)/documents/registrations/$(incoming().sessionId + '_' + request.auth.uid))
+          )
+          ||
+          (
+            incoming().eventType == 'updated'
+            && incoming().previousSessionId == ''
+            && incoming().previousSessionDate == ''
+            && incoming().previousSessionTime == ''
+            && exists(/databases/$(database)/documents/registrations/$(incoming().sessionId + '_' + request.auth.uid))
+            && existsAfter(/databases/$(database)/documents/registrations/$(incoming().sessionId + '_' + request.auth.uid))
+          )
+        );
+
+      allow update: if isVerifiedUser()
+        && isValidId(changeId)
+        && isValidRosterChange(incoming())
+        && incoming().id == existing().id
+        && incoming().eventType == existing().eventType
+        && incoming().sessionId == existing().sessionId
+        && incoming().sessionDate == existing().sessionDate
+        && incoming().sessionTime == existing().sessionTime
+        && incoming().previousSessionId == existing().previousSessionId
+        && incoming().previousSessionDate == existing().previousSessionDate
+        && incoming().previousSessionTime == existing().previousSessionTime
+        && incoming().coachUid == existing().coachUid
+        && incoming().coachName == existing().coachName
+        && incoming().detail == existing().detail
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'isRead', 'readByUid', 'readByName', 'staffUids', 'updatedAt'
+        ])
+        && isAdmin();
+
+      allow delete: if isVerifiedUser()
+        && isValidId(changeId)
+        && isAdmin();
     }
   }
 }

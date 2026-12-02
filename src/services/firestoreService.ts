@@ -1,7 +1,9 @@
 import type { User } from 'firebase/auth';
 import {
+  collection,
   doc,
   getDoc,
+  getDocs,
   runTransaction,
   serverTimestamp,
   setDoc,
@@ -13,6 +15,7 @@ import type {
   BranchId,
   PublicSetting,
   Registration,
+  RosterChange,
   RRSession,
   SessionStatus,
   UserProfile,
@@ -22,12 +25,19 @@ import {
   BLUEPRINT_PATTERNS,
   clampString,
   DEFAULT_PUBLIC_SETTING,
+  formatDateSlash,
+  formatWeekdayShortZh,
   PRESET_ANNUAL_RR_SESSIONS,
 } from '../types';
 
 function makeSafeId(prefix: string): string {
   const rand = Math.random().toString(36).slice(2, 8);
   return `${prefix}_${Date.now()}_${rand}`.replace(/[^a-zA-Z0-9_-]/g, '');
+}
+
+function formatSessionTimeRange(startTime: string, endTime: string): string {
+  const range = `${startTime}-${endTime}`;
+  return BLUEPRINT_PATTERNS.timeRange.test(range) ? range : '00:00-00:00';
 }
 
 export async function ensureUserProfile(user: User): Promise<UserProfile> {
@@ -162,6 +172,27 @@ export async function bookSessionAtomic(params: BookSessionParams): Promise<void
         status: nextStatus,
         updatedAt: serverTimestamp(),
       });
+
+      const changeId = makeSafeId('chg');
+      tx.set(doc(db, 'roster_changes', changeId), {
+        id: changeId,
+        eventType: 'booked',
+        sessionId: params.sessionId,
+        sessionDate: sess.sessionDate,
+        sessionTime: formatSessionTimeRange(sess.startTime, sess.endTime),
+        previousSessionId: '',
+        previousSessionDate: '',
+        previousSessionTime: '',
+        coachUid: params.coachUid,
+        coachName: cleanName,
+        detail: clampString('新選擇此場次', BLUEPRINT_LIMITS.changeDetailMaxLength),
+        isRead: false,
+        readByUid: '',
+        readByName: '',
+        staffUids: publicStaffUids,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
     });
   } catch (error) {
     if (error instanceof Error && !error.message.toLowerCase().includes('permission')) {
@@ -178,12 +209,14 @@ export async function cancelBookingAtomic(
   const regId = `${sessionId}_${coachUid}`;
   const sessionRef = doc(db, 'rr_sessions', sessionId);
   const regRef = doc(db, 'registrations', regId);
+  const publicRef = doc(db, 'settings', 'public');
 
   try {
     await runTransaction(db, async (tx) => {
-      const [sessSnap, regSnap] = await Promise.all([
+      const [sessSnap, regSnap, pubSnap] = await Promise.all([
         tx.get(sessionRef),
         tx.get(regRef),
+        tx.get(publicRef),
       ]);
 
       if (!regSnap.exists()) {
@@ -199,6 +232,13 @@ export async function cancelBookingAtomic(
       if (sess.status === 'closed') {
         throw new Error('此時段已截止鎖定，如需取消請聯繫工作人員。');
       }
+
+      const publicStaffUids: string[] = pubSnap.exists()
+        ? ((pubSnap.data() as PublicSetting).staffUids || []).slice(
+            0,
+            BLUEPRINT_LIMITS.maxStaffCount
+          )
+        : [];
 
       const nextBooked = Math.max(0, sess.bookedCount - 1);
       const nextBranchA =
@@ -218,6 +258,28 @@ export async function cancelBookingAtomic(
         branchACount: nextBranchA,
         branchBCount: nextBranchB,
         status: nextStatus,
+        updatedAt: serverTimestamp(),
+      });
+
+      const changeId = makeSafeId('chg');
+      tx.set(doc(db, 'roster_changes', changeId), {
+        id: changeId,
+        eventType: 'cancelled',
+        sessionId,
+        sessionDate: sess.sessionDate,
+        sessionTime: formatSessionTimeRange(sess.startTime, sess.endTime),
+        previousSessionId: '',
+        previousSessionDate: '',
+        previousSessionTime: '',
+        coachUid,
+        coachName:
+          clampString(reg.coachName, BLUEPRINT_LIMITS.coachNameMaxLength) || '教練',
+        detail: clampString('已取消此場次報名', BLUEPRINT_LIMITS.changeDetailMaxLength),
+        isRead: false,
+        readByUid: '',
+        readByName: '',
+        staffUids: publicStaffUids,
+        createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
     });
@@ -340,6 +402,32 @@ export async function switchBookingAtomic(
         status: newNextBooked >= newSess.capacity ? 'full' : 'open',
         updatedAt: serverTimestamp(),
       });
+
+      const oldLabel = `${formatDateSlash(oldSess.sessionDate)}(${formatWeekdayShortZh(oldSess.sessionDate)})`;
+      const newLabel = `${formatDateSlash(newSess.sessionDate)}(${formatWeekdayShortZh(newSess.sessionDate)})`;
+      const changeId = makeSafeId('chg');
+      tx.set(doc(db, 'roster_changes', changeId), {
+        id: changeId,
+        eventType: 'switched',
+        sessionId: params.sessionId,
+        sessionDate: newSess.sessionDate,
+        sessionTime: formatSessionTimeRange(newSess.startTime, newSess.endTime),
+        previousSessionId: fromSessionId,
+        previousSessionDate: oldSess.sessionDate,
+        previousSessionTime: formatSessionTimeRange(oldSess.startTime, oldSess.endTime),
+        coachUid: params.coachUid,
+        coachName: cleanName,
+        detail: clampString(
+          `由 ${oldLabel} 改期至 ${newLabel}`,
+          BLUEPRINT_LIMITS.changeDetailMaxLength
+        ),
+        isRead: false,
+        readByUid: '',
+        readByName: '',
+        staffUids: publicStaffUids,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
     });
   } catch (error) {
     if (error instanceof Error && !error.message.toLowerCase().includes('permission')) {
@@ -356,15 +444,71 @@ export async function updateOwnRegistrationDetails(
 ): Promise<void> {
   const cleanName = clampString(coachName, BLUEPRINT_LIMITS.coachNameMaxLength);
   if (!cleanName) throw new Error('教練姓名不可為空');
+  const cleanNotes = clampString(notes, BLUEPRINT_LIMITS.regNotesMaxLength);
 
   const path = `registrations/${regId}`;
+  const regRef = doc(db, 'registrations', regId);
+  const publicRef = doc(db, 'settings', 'public');
+
   try {
-    await updateDoc(doc(db, 'registrations', regId), {
-      coachName: cleanName,
-      notes: clampString(notes, BLUEPRINT_LIMITS.regNotesMaxLength),
-      updatedAt: serverTimestamp(),
+    await runTransaction(db, async (tx) => {
+      const [regSnap, pubSnap] = await Promise.all([
+        tx.get(regRef),
+        tx.get(publicRef),
+      ]);
+      if (!regSnap.exists()) {
+        throw new Error('找不到這筆報名紀錄。');
+      }
+      const existingReg = regSnap.data() as Registration;
+      const sessSnap = await tx.get(doc(db, 'rr_sessions', existingReg.sessionId));
+
+      tx.update(regRef, {
+        coachName: cleanName,
+        notes: cleanNotes,
+        updatedAt: serverTimestamp(),
+      });
+
+      const nameChanged = cleanName !== existingReg.coachName;
+      const notesChanged = cleanNotes !== existingReg.notes;
+
+      if ((nameChanged || notesChanged) && sessSnap.exists()) {
+        const sess = sessSnap.data() as RRSession;
+        const publicStaffUids: string[] = pubSnap.exists()
+          ? ((pubSnap.data() as PublicSetting).staffUids || []).slice(
+              0,
+              BLUEPRINT_LIMITS.maxStaffCount
+            )
+          : [];
+        const parts: string[] = [];
+        if (nameChanged) parts.push(`姓名由「${existingReg.coachName}」改為「${cleanName}」`);
+        if (notesChanged) parts.push(cleanNotes ? `更新備註：${cleanNotes}` : '清除備註');
+
+        const changeId = makeSafeId('chg');
+        tx.set(doc(db, 'roster_changes', changeId), {
+          id: changeId,
+          eventType: 'updated',
+          sessionId: existingReg.sessionId,
+          sessionDate: sess.sessionDate,
+          sessionTime: formatSessionTimeRange(sess.startTime, sess.endTime),
+          previousSessionId: '',
+          previousSessionDate: '',
+          previousSessionTime: '',
+          coachUid: existingReg.coachUid,
+          coachName: cleanName,
+          detail: clampString(parts.join('；'), BLUEPRINT_LIMITS.changeDetailMaxLength),
+          isRead: false,
+          readByUid: '',
+          readByName: '',
+          staffUids: publicStaffUids,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
     });
   } catch (error) {
+    if (error instanceof Error && !error.message.toLowerCase().includes('permission')) {
+      throw error;
+    }
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
@@ -681,9 +825,121 @@ export async function adminDeleteRegistration(reg: Registration): Promise<void> 
   }
 }
 
+function arraysEqual(a: string[] | undefined, b: string[]): boolean {
+  if (!Array.isArray(a) || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+export async function markRosterChangesRead(
+  changeIds: string[],
+  staffUid: string,
+  staffName: string,
+  markRead = true
+): Promise<void> {
+  const uniqueIds = Array.from(new Set(changeIds.filter(Boolean)));
+  if (uniqueIds.length === 0) return;
+
+  const cleanStaffName = clampString(staffName, BLUEPRINT_LIMITS.displayNameMaxLength) || '工作人員';
+
+  try {
+    const batch = writeBatch(db);
+    for (const id of uniqueIds) {
+      batch.update(doc(db, 'roster_changes', id), {
+        isRead: markRead,
+        readByUid: markRead ? staffUid : '',
+        readByName: markRead ? cleanStaffName : '',
+        updatedAt: serverTimestamp(),
+      });
+    }
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, 'roster_changes');
+  }
+}
+
+export async function syncStaffUidsAcrossAllDocs(
+  nextUids: string[],
+  actorUid: string,
+  currentPublic: PublicSetting,
+  sessions: RRSession[],
+  registrations: Registration[],
+  updatePublicDoc = true,
+  rosterChanges: RosterChange[] = []
+): Promise<void> {
+  const cleanUids = Array.from(new Set(nextUids.filter(Boolean))).slice(
+    0,
+    BLUEPRINT_LIMITS.maxStaffCount
+  );
+
+  try {
+    const batch = writeBatch(db);
+    let opCount = 0;
+
+    if (updatePublicDoc) {
+      batch.set(doc(db, 'settings', 'public'), {
+        organizationName:
+          currentPublic.organizationName || DEFAULT_PUBLIC_SETTING.organizationName,
+        branchALabel: DEFAULT_PUBLIC_SETTING.branchALabel,
+        branchBLabel: DEFAULT_PUBLIC_SETTING.branchBLabel,
+        announcement: currentPublic.announcement || '',
+        staffUids: cleanUids,
+        updatedBy: actorUid,
+        updatedAt: serverTimestamp(),
+      });
+      opCount += 1;
+    }
+
+    for (const sess of sessions) {
+      if (!arraysEqual(sess.staffUids, cleanUids)) {
+        batch.update(doc(db, 'rr_sessions', sess.id), {
+          staffUids: cleanUids,
+          updatedAt: serverTimestamp(),
+        });
+        opCount += 1;
+      }
+    }
+
+    for (const reg of registrations) {
+      if (!arraysEqual(reg.staffUids, cleanUids)) {
+        batch.update(doc(db, 'registrations', reg.id), {
+          staffUids: cleanUids,
+          updatedAt: serverTimestamp(),
+        });
+        opCount += 1;
+      }
+    }
+
+    for (const chg of rosterChanges) {
+      if (!arraysEqual(chg.staffUids, cleanUids)) {
+        batch.update(doc(db, 'roster_changes', chg.id), {
+          staffUids: cleanUids,
+          updatedAt: serverTimestamp(),
+        });
+        opCount += 1;
+      }
+    }
+
+    if (opCount > 0) {
+      await batch.commit();
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, 'settings/public');
+  }
+}
+
 export async function saveStaffEmailsSetting(
   staffEmails: string[],
-  adminUid: string
+  adminUid: string,
+  syncContext?: {
+    isBootstrappedAdmin: boolean;
+    currentPublic: PublicSetting;
+    sessions: RRSession[];
+    registrations: Registration[];
+    rosterChanges?: RosterChange[];
+  }
 ): Promise<void> {
   const cleanEmails = Array.from(
     new Set(
@@ -702,47 +958,57 @@ export async function saveStaffEmailsSetting(
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, 'settings/staff_access');
   }
+
+  // If primary admin is saving, immediately resolve existing users' UIDs and sync staffUids
+  // across settings/public, rr_sessions, registrations, and roster_changes so added staff
+  // see all existing data right away and removed staff lose list access immediately.
+  if (syncContext?.isBootstrappedAdmin) {
+    try {
+      const usersSnap = await getDocs(collection(db, 'users'));
+      const matchedUids: string[] = [];
+      for (const userDoc of usersSnap.docs) {
+        const data = userDoc.data() as Partial<UserProfile>;
+        const email = typeof data.email === 'string' ? data.email.trim().toLowerCase() : '';
+        if (email && cleanEmails.includes(email)) {
+          matchedUids.push(userDoc.id);
+        }
+      }
+      await syncStaffUidsAcrossAllDocs(
+        matchedUids,
+        adminUid,
+        syncContext.currentPublic,
+        syncContext.sessions,
+        syncContext.registrations,
+        true,
+        syncContext.rosterChanges || []
+      );
+    } catch {
+      // Non-blocking: staff member will also self-enroll upon sign-in
+    }
+  }
 }
 
 export async function enrollStaffUidInSettings(
   uid: string,
   currentPublic: PublicSetting,
   sessions: RRSession[],
-  registrations: Registration[]
+  registrations: Registration[],
+  rosterChanges: RosterChange[] = []
 ): Promise<void> {
   if (currentPublic.staffUids.includes(uid)) return;
   const nextUids = [...currentPublic.staffUids, uid].slice(
     0,
     BLUEPRINT_LIMITS.maxStaffCount
   );
-  try {
-    const batch = writeBatch(db);
-    batch.set(doc(db, 'settings', 'public'), {
-      organizationName:
-        currentPublic.organizationName || DEFAULT_PUBLIC_SETTING.organizationName,
-      branchALabel: DEFAULT_PUBLIC_SETTING.branchALabel,
-      branchBLabel: DEFAULT_PUBLIC_SETTING.branchBLabel,
-      announcement: currentPublic.announcement || '',
-      staffUids: nextUids,
-      updatedBy: uid,
-      updatedAt: serverTimestamp(),
-    });
-    for (const sess of sessions) {
-      batch.update(doc(db, 'rr_sessions', sess.id), {
-        staffUids: nextUids,
-        updatedAt: serverTimestamp(),
-      });
-    }
-    for (const reg of registrations) {
-      batch.update(doc(db, 'registrations', reg.id), {
-        staffUids: nextUids,
-        updatedAt: serverTimestamp(),
-      });
-    }
-    await batch.commit();
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, 'settings/public');
-  }
+  await syncStaffUidsAcrossAllDocs(
+    nextUids,
+    uid,
+    currentPublic,
+    sessions,
+    registrations,
+    true,
+    rosterChanges
+  );
 }
 
 /**

@@ -13,7 +13,7 @@ import {
   Unlock,
   X,
 } from 'lucide-react';
-import type { PublicSetting, Registration, RRSession } from '../types';
+import type { PublicSetting, Registration, RosterChange, RRSession } from '../types';
 import {
   BLUEPRINT_LIMITS,
   BOOTSTRAPPED_ADMIN_EMAIL,
@@ -33,10 +33,12 @@ import { getSessionCardTheme } from '../utils/sessionTheme';
 
 interface SessionManagerViewProps {
   adminUid: string;
+  isBootstrappedAdmin: boolean;
   settings: PublicSetting;
   staffEmails: string[];
   sessions: RRSession[];
   registrations: Registration[];
+  rosterChanges?: RosterChange[];
   onNotify: (message: string, type?: 'success' | 'error') => void;
   onStaffEmailsUpdated: (emails: string[]) => void;
 }
@@ -55,10 +57,12 @@ const EMPTY_FORM: SessionFormInput = {
 
 export function SessionManagerView({
   adminUid,
+  isBootstrappedAdmin,
   settings,
   staffEmails,
   sessions,
   registrations,
+  rosterChanges = [],
   onNotify,
   onStaffEmailsUpdated,
 }: SessionManagerViewProps) {
@@ -184,7 +188,13 @@ export function SessionManagerView({
     const next = [...emailList, clean].slice(0, BLUEPRINT_LIMITS.maxStaffCount);
     setSavingStaff(true);
     try {
-      await saveStaffEmailsSetting(next, adminUid);
+      await saveStaffEmailsSetting(next, adminUid, {
+        isBootstrappedAdmin,
+        currentPublic: settings,
+        sessions,
+        registrations,
+        rosterChanges,
+      });
       setEmailList(next);
       onStaffEmailsUpdated(next);
       setNewEmail('');
@@ -200,7 +210,13 @@ export function SessionManagerView({
     const next = emailList.filter((e) => e !== target);
     setSavingStaff(true);
     try {
-      await saveStaffEmailsSetting(next, adminUid);
+      await saveStaffEmailsSetting(next, adminUid, {
+        isBootstrappedAdmin,
+        currentPublic: settings,
+        sessions,
+        registrations,
+        rosterChanges,
+      });
       setEmailList(next);
       onStaffEmailsUpdated(next);
       onNotify(`已移除 ${target} 的工作人員權限。`, 'success');

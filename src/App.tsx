@@ -29,6 +29,7 @@ import {
 import type {
   PublicSetting,
   Registration,
+  RosterChange,
   RRSession,
   StaffAccessSetting,
   UserProfile,
@@ -38,6 +39,7 @@ import {
   enrollStaffUidInSettings,
   ensureUserProfile,
   seedAnnualRRSessions,
+  syncStaffUidsAcrossAllDocs,
 } from './services/firestoreService';
 import { AuthGate } from './components/AuthGate';
 import { CoachBookingView } from './components/CoachBookingView';
@@ -58,12 +60,14 @@ export default function App() {
   const [profile, setProfile] = useState<UserProfile | null>(null);
 
   const [publicSettings, setPublicSettings] = useState<PublicSetting>(DEFAULT_PUBLIC_SETTING);
+  const [publicSettingsReady, setPublicSettingsReady] = useState(false);
   const [staffEmails, setStaffEmails] = useState<string[]>([]);
   const [isStaff, setIsStaff] = useState(false);
   const [isStaffEnrolledUid, setIsStaffEnrolledUid] = useState(false);
 
   const [sessions, setSessions] = useState<RRSession[]>([]);
   const [registrations, setRegistrations] = useState<Registration[]>([]);
+  const [rosterChanges, setRosterChanges] = useState<RosterChange[]>([]);
   const [sessionsLoading, setSessionsLoading] = useState(true);
   const [registrationsLoading, setRegistrationsLoading] = useState(true);
 
@@ -71,6 +75,7 @@ export default function App() {
   const [toast, setToast] = useState<ToastState | null>(null);
   const [fatalError, setFatalError] = useState<Error | null>(null);
   const autoSeededRef = useRef(false);
+  const lastBackfillKeyRef = useRef('');
 
   if (fatalError) {
     throw fatalError;
@@ -93,20 +98,27 @@ export default function App() {
       setAuthReady(true);
       if (!nextUser) {
         setProfile(null);
+        setPublicSettings(DEFAULT_PUBLIC_SETTING);
+        setPublicSettingsReady(false);
         setIsStaff(false);
         setIsStaffEnrolledUid(false);
         setStaffEmails([]);
         setSessions([]);
         setRegistrations([]);
+        setRosterChanges([]);
         setActiveTab('booking');
         autoSeededRef.current = false;
+        lastBackfillKeyRef.current = '';
       }
     });
     return () => unsubscribe();
   }, []);
 
   const isBootstrappedAdmin = Boolean(
-    user && user.emailVerified && user.email === BOOTSTRAPPED_ADMIN_EMAIL
+    user &&
+      user.emailVerified &&
+      user.email &&
+      user.email.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase()
   );
 
   // 2. Load profile & staff authorization
@@ -164,6 +176,7 @@ export default function App() {
           setPublicSettings(DEFAULT_PUBLIC_SETTING);
           setIsStaffEnrolledUid(false);
         }
+        setPublicSettingsReady(true);
       },
       (error) => {
         try {
@@ -176,13 +189,89 @@ export default function App() {
     return () => unsub();
   }, [authReady, user]);
 
-  // 4. Enroll non-bootstrapped staff UID
+  // 4. Enroll non-bootstrapped staff UID once publicSettings & sessions have loaded
   useEffect(() => {
-    if (!user || !isStaff || isBootstrappedAdmin || isStaffEnrolledUid) return;
+    if (
+      !user ||
+      !isStaff ||
+      isBootstrappedAdmin ||
+      isStaffEnrolledUid ||
+      !publicSettingsReady ||
+      sessionsLoading ||
+      registrationsLoading
+    ) {
+      return;
+    }
     void enrollStaffUidInSettings(user.uid, publicSettings, sessions, registrations).catch(
       () => {}
     );
-  }, [user, isStaff, isBootstrappedAdmin, isStaffEnrolledUid, publicSettings, sessions, registrations]);
+  }, [
+    user,
+    isStaff,
+    isBootstrappedAdmin,
+    isStaffEnrolledUid,
+    publicSettingsReady,
+    sessionsLoading,
+    registrationsLoading,
+    publicSettings,
+    sessions,
+    registrations,
+  ]);
+
+  // 4b. Primary admin automatically backfills publicSettings.staffUids onto any sessions/registrations out of sync
+  useEffect(() => {
+    if (
+      !user ||
+      !isBootstrappedAdmin ||
+      !publicSettingsReady ||
+      sessionsLoading ||
+      registrationsLoading
+    ) {
+      return;
+    }
+
+    const targetUids = Array.from(new Set((publicSettings.staffUids || []).filter(Boolean)));
+    const targetKey = [...targetUids].sort().join(',');
+
+    const isOutOfSync = (docUids?: string[]) => {
+      const current = Array.isArray(docUids) ? docUids : [];
+      if (current.length !== targetUids.length) return true;
+      return targetUids.some((uid) => !current.includes(uid));
+    };
+
+    const needsSync =
+      sessions.some((s) => isOutOfSync(s.staffUids)) ||
+      registrations.some((r) => isOutOfSync(r.staffUids)) ||
+      rosterChanges.some((c) => isOutOfSync(c.staffUids));
+
+    if (!needsSync) return;
+
+    const syncSignature = `${targetKey}|s:${sessions.length}|r:${registrations.length}|c:${rosterChanges.length}`;
+    if (lastBackfillKeyRef.current === syncSignature) return;
+    lastBackfillKeyRef.current = syncSignature;
+
+    void syncStaffUidsAcrossAllDocs(
+      targetUids,
+      user.uid,
+      publicSettings,
+      sessions,
+      registrations,
+      false,
+      rosterChanges
+    ).catch(() => {
+      lastBackfillKeyRef.current = '';
+    });
+  }, [
+    user,
+    isBootstrappedAdmin,
+    publicSettingsReady,
+    sessionsLoading,
+    registrationsLoading,
+    publicSettings,
+    sessions,
+    registrations,
+    rosterChanges,
+  ]);
 
   // 5. Subscribe to /rr_sessions
   useEffect(() => {
@@ -218,7 +307,13 @@ export default function App() {
 
   // 6. Auto-initialize the 7 exact Annual RR sessions (and clean up any old rr_seed_* demo docs)
   useEffect(() => {
-    if (!user || !isStaff || sessionsLoading || registrationsLoading || autoSeededRef.current) {
+    if (
+      !user ||
+      !isBootstrappedAdmin ||
+      sessionsLoading ||
+      registrationsLoading ||
+      autoSeededRef.current
+    ) {
       return;
     }
 
@@ -246,7 +341,7 @@ export default function App() {
     }
   }, [
     user,
-    isStaff,
+    isBootstrappedAdmin,
     sessionsLoading,
     registrationsLoading,
     sessions,
@@ -286,6 +381,47 @@ export default function App() {
     return () => unsub();
   }, [authReady, user, isBootstrappedAdmin, isStaff, isStaffEnrolledUid]);
 
+  // 8. Subscribe to /roster_changes for authorized staff (new bookings / switches / cancellations / edits)
+  useEffect(() => {
+    if (!authReady || !user) return;
+    if (!isBootstrappedAdmin && !(isStaff && isStaffEnrolledUid)) {
+      setRosterChanges([]);
+      return;
+    }
+
+    const changesCol = collection(db, 'roster_changes');
+    const q = isBootstrappedAdmin
+      ? changesCol
+      : query(changesCol, where('staffUids', 'array-contains', user.uid));
+
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        const list: RosterChange[] = snap.docs
+          .map((d) => d.data() as RosterChange)
+          .sort((a, b) => {
+            const ta = a.createdAt && typeof a.createdAt.toMillis === 'function' ? a.createdAt.toMillis() : Date.now();
+            const tb = b.createdAt && typeof b.createdAt.toMillis === 'function' ? b.createdAt.toMillis() : Date.now();
+            return tb - ta;
+          });
+        setRosterChanges(list);
+      },
+      (error) => {
+        try {
+          handleFirestoreError(error, OperationType.LIST, 'roster_changes');
+        } catch (wrapped) {
+          if (wrapped instanceof Error) setFatalError(wrapped);
+        }
+      }
+    );
+
+    return () => unsub();
+  }, [authReady, user, isBootstrappedAdmin, isStaff, isStaffEnrolledUid]);
+
+  const unreadChangesCount = useMemo(() => {
+    return rosterChanges.filter((c) => !c.isRead).length;
+  }, [rosterChanges]);
+
   const myRegistrations = useMemo(() => {
     if (!user) return [];
     return registrations.filter((r) => r.coachUid === user.uid && !r.registeredByAdmin);
@@ -308,6 +444,7 @@ export default function App() {
     label: string;
     icon: typeof CalendarDays;
     badge?: number;
+    unreadBadge?: number;
     desktopActive: string;
     mobileActive: string;
   }[] = isStaff
@@ -324,6 +461,7 @@ export default function App() {
           label: '報名名單',
           icon: ClipboardList,
           badge: registrations.length,
+          unreadBadge: unreadChangesCount,
           desktopActive: 'text-indigo-700 font-semibold border-b-2 border-indigo-700',
           mobileActive: 'text-indigo-700 bg-indigo-50/80',
         },
@@ -370,12 +508,19 @@ export default function App() {
                 key={item.id}
                 type="button"
                 onClick={() => setActiveTab(item.id)}
-                className={`py-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`py-1 transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 cursor-pointer ${
                   active ? item.desktopActive : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                {item.label}
-                {typeof item.badge === 'number' && item.badge > 0 ? ` (${item.badge})` : ''}
+                <span>
+                  {item.label}
+                  {typeof item.badge === 'number' && item.badge > 0 ? ` (${item.badge})` : ''}
+                </span>
+                {typeof item.unreadBadge === 'number' && item.unreadBadge > 0 && (
+                  <span className="inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full bg-rose-600 text-white text-[11px] font-bold font-mono tabular-nums leading-none">
+                    {item.unreadBadge}
+                  </span>
+                )}
               </button>
             );
           })}
@@ -441,8 +586,10 @@ export default function App() {
         {activeTab === 'staff_roster' && isStaff && (
           <StaffRosterView
             adminUid={user.uid}
+            adminName={profile?.displayName || user.displayName || user.email || '工作人員'}
             sessions={sessions}
             registrations={registrations}
+            rosterChanges={rosterChanges}
             loading={sessionsLoading || registrationsLoading}
             onNotify={notify}
           />
@@ -451,10 +598,12 @@ export default function App() {
         {activeTab === 'session_manager' && isStaff && (
           <SessionManagerView
             adminUid={user.uid}
+            isBootstrappedAdmin={isBootstrappedAdmin}
             settings={publicSettings}
             staffEmails={staffEmails}
             sessions={sessions}
             registrations={registrations}
+            rosterChanges={rosterChanges}
             onNotify={notify}
             onStaffEmailsUpdated={setStaffEmails}
           />
@@ -511,7 +660,14 @@ export default function App() {
                   active ? item.mobileActive : 'text-slate-500'
                 }`}
               >
-                <Icon className="w-5 h-5" />
+                <span className="relative inline-flex items-center justify-center">
+                  <Icon className="w-5 h-5" />
+                  {typeof item.unreadBadge === 'number' && item.unreadBadge > 0 && (
+                    <span className="absolute -top-1.5 -right-2.5 min-w-[17px] h-[17px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold font-mono tabular-nums flex items-center justify-center leading-none">
+                      {item.unreadBadge > 99 ? '99+' : item.unreadBadge}
+                    </span>
+                  )}
+                </span>
                 <span className="text-[11px] font-semibold tracking-tight whitespace-nowrap">
                   {item.label}
                   {typeof item.badge === 'number' && item.badge > 0 ? ` (${item.badge})` : ''}

@@ -2,6 +2,7 @@ import type { Timestamp } from 'firebase/firestore';
 
 export type BranchId = 'branch_a' | 'branch_b';
 export type SessionStatus = 'open' | 'full' | 'closed';
+export type RosterChangeEventType = 'booked' | 'cancelled' | 'switched' | 'updated';
 
 /**
  * Verbatim schema limits & patterns synchronized with firebase-blueprint.json
@@ -18,6 +19,7 @@ export const BLUEPRINT_LIMITS = {
   locationMaxLength: 100,
   sessionNotesMaxLength: 400,
   regNotesMaxLength: 300,
+  changeDetailMaxLength: 200,
   maxStaffCount: 10,
   minCapacity: 1,
   maxCapacity: 200,
@@ -27,6 +29,7 @@ export const BLUEPRINT_PATTERNS = {
   id: /^[a-zA-Z0-9_-]+$/,
   date: /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/,
   time: /^[0-9]{2}:[0-9]{2}$/,
+  timeRange: /^[0-9]{2}:[0-9]{2}-[0-9]{2}:[0-9]{2}$/,
 } as const;
 
 export const BOOTSTRAPPED_ADMIN_EMAIL = 'b5200345@gmail.com';
@@ -88,6 +91,26 @@ export interface Registration {
   branchLabel: string;
   notes: string;
   registeredByAdmin: boolean;
+  staffUids: string[];
+  createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
+}
+
+export interface RosterChange {
+  id: string;
+  eventType: RosterChangeEventType;
+  sessionId: string;
+  sessionDate: string;
+  sessionTime: string;
+  previousSessionId: string;
+  previousSessionDate: string;
+  previousSessionTime: string;
+  coachUid: string;
+  coachName: string;
+  detail: string;
+  isRead: boolean;
+  readByUid: string;
+  readByName: string;
   staffUids: string[];
   createdAt?: Timestamp | null;
   updatedAt?: Timestamp | null;

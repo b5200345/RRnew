@@ -355,6 +355,132 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "RosterChange": {
+      "title": "RosterChange",
+      "description": "Audit alert record generated atomically when a coach books, switches, cancels, or edits their registration, allowing staff to review per-date changes and mark them as read.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unique change alert identifier matching the document ID."
+        },
+        "eventType": {
+          "type": "string",
+          "enum": ["booked", "cancelled", "switched", "updated"],
+          "description": "Type of registration change event."
+        },
+        "sessionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Primary affected RRSession document ID (new session for switches)."
+        },
+        "sessionDate": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "description": "Primary affected session date in YYYY-MM-DD format."
+        },
+        "sessionTime": {
+          "type": "string",
+          "minLength": 11,
+          "maxLength": 11,
+          "pattern": "^[0-9]{2}:[0-9]{2}-[0-9]{2}:[0-9]{2}$",
+          "description": "Primary affected session time range in HH:mm-HH:mm format."
+        },
+        "previousSessionId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128,
+          "description": "Previous RRSession ID for switch events, empty string otherwise."
+        },
+        "previousSessionDate": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 10,
+          "description": "Previous session date (YYYY-MM-DD) for switch events, empty string otherwise."
+        },
+        "previousSessionTime": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 11,
+          "description": "Previous session time range (HH:mm-HH:mm) for switch events, empty string otherwise."
+        },
+        "coachUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the coach who triggered the change."
+        },
+        "coachName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Display name of the coach involved in the change."
+        },
+        "detail": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 200,
+          "description": "Human-readable change summary for staff administrative review."
+        },
+        "isRead": {
+          "type": "boolean",
+          "description": "Whether staff has acknowledged and confirmed this change."
+        },
+        "readByUid": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128,
+          "description": "UID of the staff member who marked this change read, empty if unread."
+        },
+        "readByName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 60,
+          "description": "Display name of the staff member who marked this change read, empty if unread."
+        },
+        "staffUids": {
+          "type": "array",
+          "description": "Bounded list (max 10) of opaque staff UIDs synced from public settings."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of when the change occurred."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last update (e.g. read confirmation)."
+        }
+      },
+      "required": [
+        "id",
+        "eventType",
+        "sessionId",
+        "sessionDate",
+        "sessionTime",
+        "previousSessionId",
+        "previousSessionDate",
+        "previousSessionTime",
+        "coachUid",
+        "coachName",
+        "detail",
+        "isRead",
+        "readByUid",
+        "readByName",
+        "staffUids",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -387,6 +513,12 @@
         "$ref": "#/entities/Registration"
       },
       "description": "Stores individual coach registrations linked atomically to RRSession capacity counters."
+    },
+    "/roster_changes/{changeId}": {
+      "schema": {
+        "$ref": "#/entities/RosterChange"
+      },
+      "description": "Stores atomic registration change alerts for staff administrative acknowledgement and read confirmation."
     }
   }
 }
