@@ -1,0 +1,507 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 4.1: Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================================================
+    // Global Primitives & Identity Helpers (Phase 3)
+    // =========================================================
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // Zero-lookup bootstrapped admin check (safe for both single-doc ops and list queries)
+    function isBootstrappedAdmin() {
+      return isVerifiedUser() && request.auth.token.email == 'b5200345@gmail.com';
+    }
+
+    // Relational staff check via PII-isolated /settings/staff_access (ONLY on single-doc ops, NEVER inside allow list)
+    function isOrgStaff() {
+      return isVerifiedUser()
+        && exists(/databases/$(database)/documents/settings/staff_access)
+        && get(/databases/$(database)/documents/settings/staff_access).data.staffEmails is list
+        && request.auth.token.email in get(/databases/$(database)/documents/settings/staff_access).data.staffEmails;
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin() || isOrgStaff();
+    }
+
+    // Zero-lookup staff check against bounded opaque staffUids synced onto the document (safe for allow list)
+    function isStaffOnDoc(docData) {
+      return isVerifiedUser()
+        && docData.staffUids is list
+        && request.auth.uid in docData.staffUids;
+    }
+
+    // Pillar 5: Total Array Guarding for bounded arrays (max 10)
+    function isValidStaffEmails(listVal) {
+      return listVal is list
+        && listVal.size() <= 10
+        && (listVal.size() == 0 || (listVal[0] is string && listVal[0].size() >= 3 && listVal[0].size() <= 120));
+    }
+
+    function isValidStaffUids(listVal) {
+      return listVal is list
+        && listVal.size() <= 10
+        && (listVal.size() == 0 || isValidId(listVal[0]));
+    }
+
+    function isValidDateString(val) {
+      return val is string && val.size() == 10 && val.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
+    }
+
+    function isValidTimeString(val) {
+      return val is string && val.size() == 5 && val.matches('^[0-9]{2}:[0-9]{2}$');
+    }
+
+    function isValidBranch(val) {
+      return val is string && val.size() == 8 && (val == 'branch_a' || val == 'branch_b');
+    }
+
+    // =========================================================
+    // Entity Validation Blueprints (Pillar 2: Anti-Update-Gap)
+    // =========================================================
+    function isValidPublicSetting(data) {
+      return data.keys().hasAll([
+          'organizationName', 'branchALabel', 'branchBLabel',
+          'announcement', 'staffUids', 'updatedBy', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'organizationName', 'branchALabel', 'branchBLabel',
+          'announcement', 'staffUids', 'updatedBy', 'updatedAt'
+        ])
+        && data.organizationName is string && data.organizationName.size() >= 1 && data.organizationName.size() <= 80
+        && data.branchALabel is string && data.branchALabel.size() >= 1 && data.branchALabel.size() <= 40
+        && data.branchBLabel is string && data.branchBLabel.size() >= 1 && data.branchBLabel.size() <= 40
+        && data.announcement is string && data.announcement.size() <= 500
+        && isValidStaffUids(data.staffUids)
+        && isValidId(data.updatedBy)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStaffAccessSetting(data) {
+      return data.keys().hasAll(['staffEmails', 'updatedBy', 'updatedAt'])
+        && data.keys().hasOnly(['staffEmails', 'updatedBy', 'updatedAt'])
+        && isValidStaffEmails(data.staffEmails)
+        && isValidId(data.updatedBy)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserProfile(data) {
+      return data.keys().hasAll([
+          'uid', 'displayName', 'email', 'defaultBranch', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'displayName', 'email', 'defaultBranch', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 120
+        && isValidBranch(data.defaultBranch)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRRSession(data) {
+      return data.keys().hasAll([
+          'id', 'title', 'sessionDate', 'startTime', 'endTime', 'location',
+          'capacity', 'bookedCount', 'branchACount', 'branchBCount',
+          'status', 'isPublished', 'notes', 'staffUids',
+          'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'title', 'sessionDate', 'startTime', 'endTime', 'location',
+          'capacity', 'bookedCount', 'branchACount', 'branchBCount',
+          'status', 'isPublished', 'notes', 'staffUids',
+          'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 100
+        && isValidDateString(data.sessionDate)
+        && isValidTimeString(data.startTime)
+        && isValidTimeString(data.endTime)
+        && data.location is string && data.location.size() >= 1 && data.location.size() <= 100
+        && data.capacity is int && data.capacity >= 1 && data.capacity <= 200
+        && data.bookedCount is int && data.bookedCount >= 0 && data.bookedCount <= data.capacity
+        && data.branchACount is int && data.branchACount >= 0
+        && data.branchBCount is int && data.branchBCount >= 0
+        && (data.branchACount + data.branchBCount == data.bookedCount)
+        && data.status is string && data.status.size() >= 4 && data.status.size() <= 6
+        && data.status in ['open', 'full', 'closed']
+        && data.isPublished is bool
+        && data.notes is string && data.notes.size() <= 400
+        && isValidStaffUids(data.staffUids)
+        && isValidId(data.createdBy)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRegistration(data) {
+      return data.keys().hasAll([
+          'id', 'sessionId', 'sessionDate', 'sessionTitle',
+          'coachUid', 'coachName', 'coachEmail',
+          'branch', 'branchLabel', 'notes',
+          'registeredByAdmin', 'staffUids', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'sessionId', 'sessionDate', 'sessionTitle',
+          'coachUid', 'coachName', 'coachEmail',
+          'branch', 'branchLabel', 'notes',
+          'registeredByAdmin', 'staffUids', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.sessionId)
+        && isValidDateString(data.sessionDate)
+        && data.sessionTitle is string && data.sessionTitle.size() >= 1 && data.sessionTitle.size() <= 100
+        && isValidId(data.coachUid)
+        && data.coachName is string && data.coachName.size() >= 1 && data.coachName.size() <= 60
+        && data.coachEmail is string && data.coachEmail.size() <= 120
+        && isValidBranch(data.branch)
+        && data.branchLabel is string && data.branchLabel.size() >= 1 && data.branchLabel.size() <= 40
+        && data.notes is string && data.notes.size() <= 300
+        && data.registeredByAdmin is bool
+        && isValidStaffUids(data.staffUids)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function matchesPublicStaffUids(listVal) {
+      return (
+        !exists(/databases/$(database)/documents/settings/public) && listVal.size() == 0
+      ) || (
+        exists(/databases/$(database)/documents/settings/public)
+        && listVal == get(/databases/$(database)/documents/settings/public).data.staffUids
+      );
+    }
+
+    // =========================================================
+    // Collection 1A: /settings/public (Non-PII Org Config)
+    // =========================================================
+    match /settings/public {
+      allow get: if isSignedIn();
+      allow list: if false;
+
+      allow create: if isVerifiedUser()
+        && isValidPublicSetting(incoming())
+        && incoming().updatedBy == request.auth.uid
+        && incoming().updatedAt == request.time
+        && isAdmin();
+
+      allow update: if isVerifiedUser()
+        && isValidPublicSetting(incoming())
+        && incoming().updatedBy == request.auth.uid
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'organizationName', 'branchALabel', 'branchBLabel',
+          'announcement', 'staffUids', 'updatedBy', 'updatedAt'
+        ])
+        && isAdmin();
+
+      allow delete: if false;
+    }
+
+    // =========================================================
+    // Collection 1B: /settings/staff_access (PII-Isolated Staff Emails)
+    // =========================================================
+    match /settings/staff_access {
+      allow get: if isVerifiedUser()
+        && (
+          isBootstrappedAdmin()
+          || (existing().staffEmails is list && request.auth.token.email in existing().staffEmails)
+        );
+      allow list: if false;
+
+      allow create: if isVerifiedUser()
+        && isValidStaffAccessSetting(incoming())
+        && incoming().updatedBy == request.auth.uid
+        && incoming().updatedAt == request.time
+        && isAdmin();
+
+      allow update: if isVerifiedUser()
+        && isValidStaffAccessSetting(incoming())
+        && incoming().updatedBy == request.auth.uid
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'staffEmails', 'updatedBy', 'updatedAt'
+        ])
+        && isAdmin();
+
+      allow delete: if false;
+    }
+
+    // =========================================================
+    // Collection 2: /users/{userId} (PII Isolated)
+    // =========================================================
+    match /users/{userId} {
+      allow get: if isSignedIn()
+        && isValidId(userId)
+        && (request.auth.uid == userId || isAdmin());
+
+      allow list: if isBootstrappedAdmin();
+
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && userId == request.auth.uid
+        && isValidUserProfile(incoming())
+        && incoming().email == request.auth.token.email
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && userId == request.auth.uid
+        && isValidUserProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName', 'defaultBranch', 'updatedAt'
+        ]);
+
+      allow delete: if false;
+    }
+
+    // =========================================================
+    // Collection 3: /rr_sessions/{sessionId}
+    // =========================================================
+    match /rr_sessions/{sessionId} {
+      allow get: if isSignedIn()
+        && isValidId(sessionId)
+        && (existing().isPublished == true || isAdmin());
+
+      // Pillar 8: Zero get()/exists() in allow list; validates resource.data directly
+      allow list: if isSignedIn()
+        && (
+          resource.data.isPublished == true
+          || isBootstrappedAdmin()
+          || isStaffOnDoc(resource.data)
+        );
+
+      allow create: if isVerifiedUser()
+        && isValidId(sessionId)
+        && isValidRRSession(incoming())
+        && incoming().id == sessionId
+        && incoming().createdBy == request.auth.uid
+        && incoming().bookedCount == 0
+        && incoming().branchACount == 0
+        && incoming().branchBCount == 0
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAdmin();
+
+      // Pillar 4 & 7: Action-based update with mandatory validation wrapper + atomic sync
+      allow update: if isVerifiedUser()
+        && isValidId(sessionId)
+        && isValidRRSession(incoming())
+        && incoming().id == existing().id
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Tier 1: Admin full management (including reopening closed sessions & adjusting counts)
+          (
+            isAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'sessionDate', 'startTime', 'endTime', 'location',
+              'capacity', 'bookedCount', 'branchACount', 'branchBCount',
+              'status', 'isPublished', 'notes', 'staffUids', 'updatedAt'
+            ])
+          )
+          ||
+          // Tier 2 Action A: Coach Atomic Booking (+1)
+          (
+            existing().isPublished == true
+            && existing().status == 'open'
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'bookedCount', 'branchACount', 'branchBCount', 'status', 'updatedAt'
+            ])
+            && incoming().bookedCount == existing().bookedCount + 1
+            && incoming().bookedCount <= existing().capacity
+            && (
+              (incoming().branchACount == existing().branchACount + 1 && incoming().branchBCount == existing().branchBCount)
+              || (incoming().branchBCount == existing().branchBCount + 1 && incoming().branchACount == existing().branchACount)
+            )
+            && incoming().status == (incoming().bookedCount >= existing().capacity ? 'full' : 'open')
+            && !exists(/databases/$(database)/documents/registrations/$(sessionId + '_' + request.auth.uid))
+            && existsAfter(/databases/$(database)/documents/registrations/$(sessionId + '_' + request.auth.uid))
+          )
+          ||
+          // Tier 2 Action B: Coach Atomic Cancellation (-1, blocked when session is 'closed')
+          (
+            existing().status in ['open', 'full']
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'bookedCount', 'branchACount', 'branchBCount', 'status', 'updatedAt'
+            ])
+            && incoming().bookedCount == existing().bookedCount - 1
+            && incoming().bookedCount >= 0
+            && (
+              (incoming().branchACount == existing().branchACount - 1 && incoming().branchBCount == existing().branchBCount)
+              || (incoming().branchBCount == existing().branchBCount - 1 && incoming().branchACount == existing().branchACount)
+            )
+            && incoming().status == (incoming().bookedCount >= existing().capacity ? 'full' : 'open')
+            && exists(/databases/$(database)/documents/registrations/$(sessionId + '_' + request.auth.uid))
+            && !existsAfter(/databases/$(database)/documents/registrations/$(sessionId + '_' + request.auth.uid))
+          )
+        );
+
+      allow delete: if isVerifiedUser()
+        && isValidId(sessionId)
+        && isAdmin();
+    }
+
+    // =========================================================
+    // Collection 4: /registrations/{registrationId} (PII Isolated)
+    // =========================================================
+    match /registrations/{registrationId} {
+      allow get: if isSignedIn()
+        && isValidId(registrationId)
+        && (
+          existing().coachUid == request.auth.uid
+          || isStaffOnDoc(existing())
+          || isAdmin()
+        );
+
+      // Pillar 6 & 8: Strictly scoped to own registrations or authorized staff; zero get()/exists()
+      allow list: if isSignedIn()
+        && (
+          resource.data.coachUid == request.auth.uid
+          || isBootstrappedAdmin()
+          || isStaffOnDoc(resource.data)
+        );
+
+      allow create: if isVerifiedUser()
+        && isValidId(registrationId)
+        && isValidRegistration(incoming())
+        && incoming().id == registrationId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/rr_sessions/$(incoming().sessionId))
+        && incoming().sessionDate == get(/databases/$(database)/documents/rr_sessions/$(incoming().sessionId)).data.sessionDate
+        && incoming().sessionTitle == get(/databases/$(database)/documents/rr_sessions/$(incoming().sessionId)).data.title
+        && matchesPublicStaffUids(incoming().staffUids)
+        && getAfter(/databases/$(database)/documents/rr_sessions/$(incoming().sessionId)).data.bookedCount
+          == get(/databases/$(database)/documents/rr_sessions/$(incoming().sessionId)).data.bookedCount + 1
+        && (
+          (
+            incoming().branch == 'branch_a'
+            && getAfter(/databases/$(database)/documents/rr_sessions/$(incoming().sessionId)).data.branchACount
+              == get(/databases/$(database)/documents/rr_sessions/$(incoming().sessionId)).data.branchACount + 1
+            && getAfter(/databases/$(database)/documents/rr_sessions/$(incoming().sessionId)).data.branchBCount
+              == get(/databases/$(database)/documents/rr_sessions/$(incoming().sessionId)).data.branchBCount
+          )
+          ||
+          (
+            incoming().branch == 'branch_b'
+            && getAfter(/databases/$(database)/documents/rr_sessions/$(incoming().sessionId)).data.branchBCount
+              == get(/databases/$(database)/documents/rr_sessions/$(incoming().sessionId)).data.branchBCount + 1
+            && getAfter(/databases/$(database)/documents/rr_sessions/$(incoming().sessionId)).data.branchACount
+              == get(/databases/$(database)/documents/rr_sessions/$(incoming().sessionId)).data.branchACount
+          )
+        )
+        && (
+          // Action A: Coach self-booking (deterministic ID prevents duplicates)
+          (
+            registrationId == incoming().sessionId + '_' + request.auth.uid
+            && incoming().coachUid == request.auth.uid
+            && incoming().coachEmail == request.auth.token.email
+            && incoming().registeredByAdmin == false
+            && get(/databases/$(database)/documents/rr_sessions/$(incoming().sessionId)).data.isPublished == true
+            && get(/databases/$(database)/documents/rr_sessions/$(incoming().sessionId)).data.status == 'open'
+          )
+          ||
+          // Action B: Staff manual walk-in registration
+          (
+            isAdmin()
+            && incoming().coachUid == request.auth.uid
+            && incoming().registeredByAdmin == true
+          )
+        );
+
+      allow update: if isVerifiedUser()
+        && isValidId(registrationId)
+        && isValidRegistration(incoming())
+        && incoming().id == existing().id
+        && incoming().sessionId == existing().sessionId
+        && incoming().coachUid == existing().coachUid
+        && incoming().registeredByAdmin == existing().registeredByAdmin
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action A: Staff updates registration metadata or syncs staffUids/session info
+          (
+            isAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'coachName', 'coachEmail', 'branchLabel', 'notes',
+              'sessionDate', 'sessionTitle', 'staffUids', 'updatedAt'
+            ])
+          )
+          ||
+          // Action B: Coach updates own display name or remarks
+          (
+            existing().coachUid == request.auth.uid
+            && existing().registeredByAdmin == false
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'coachName', 'notes', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isVerifiedUser()
+        && isValidId(registrationId)
+        && (
+          // Action A: Staff removes registration
+          isAdmin()
+          ||
+          // Action B: Coach atomic self-cancellation (must decrement session bookedCount in same transaction)
+          (
+            existing().coachUid == request.auth.uid
+            && existing().registeredByAdmin == false
+            && exists(/databases/$(database)/documents/rr_sessions/$(existing().sessionId))
+            && get(/databases/$(database)/documents/rr_sessions/$(existing().sessionId)).data.status in ['open', 'full']
+            && getAfter(/databases/$(database)/documents/rr_sessions/$(existing().sessionId)).data.bookedCount
+              == get(/databases/$(database)/documents/rr_sessions/$(existing().sessionId)).data.bookedCount - 1
+            && (
+              (
+                existing().branch == 'branch_a'
+                && getAfter(/databases/$(database)/documents/rr_sessions/$(existing().sessionId)).data.branchACount
+                  == get(/databases/$(database)/documents/rr_sessions/$(existing().sessionId)).data.branchACount - 1
+                && getAfter(/databases/$(database)/documents/rr_sessions/$(existing().sessionId)).data.branchBCount
+                  == get(/databases/$(database)/documents/rr_sessions/$(existing().sessionId)).data.branchBCount
+              )
+              ||
+              (
+                existing().branch == 'branch_b'
+                && getAfter(/databases/$(database)/documents/rr_sessions/$(existing().sessionId)).data.branchBCount
+                  == get(/databases/$(database)/documents/rr_sessions/$(existing().sessionId)).data.branchBCount - 1
+                && getAfter(/databases/$(database)/documents/rr_sessions/$(existing().sessionId)).data.branchACount
+                  == get(/databases/$(database)/documents/rr_sessions/$(existing().sessionId)).data.branchACount
+              )
+            )
+          )
+        );
+    }
+  }
+}

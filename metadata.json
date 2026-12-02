@@ -1,0 +1,8 @@
+{
+  "name": "RR 教練更新排程與名單管理系統",
+  "description": "提供兩邊分館教練即時選擇 RR 更新日期並同步顯示剩餘名額，工作人員可於單一後台查詢報名姓名並即時匯出名單。",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
